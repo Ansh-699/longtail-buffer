@@ -1,0 +1,357 @@
+//! Series: listing, the fixing and its crank.
+//!
+//! A series is one asset and one expiry. Its settlement price (the fixing)
+//! is the average of at least 108 samples of the board price taken at least
+//! 10 s apart during the 30 minutes before expiry. Samples and the fixing
+//! live on the board; the table records only the state.
+
+use pinocchio::{cpi::Signer, error::ProgramError, AccountView, Address, ProgramResult};
+use rollup_kit::{
+    account::{load, now},
+    magicblock,
+    per::crank,
+    seeds, Error as KitError, Reader,
+};
+
+use crate::{checkpoint::load_checkpoint_mut, error::Error, opcode, state::*};
+
+/// Rollup slots between two samples: 10 s of 50 ms slots.
+pub const SAMPLE_INTERVAL_SLOTS: u64 = 200;
+/// Runs a sample crank is created with: every sample the window has room for.
+pub const SAMPLE_RUNS: u64 = (FIXING_WINDOW / SAMPLE_SPACING) as u64;
+/// A crank may be scheduled this long before its fixing window opens.
+pub const SCHEDULE_LEAD: i64 = 60;
+/// Room for Hydra's `Create` with one instruction over two accounts.
+const SCHEDULE_DATA_MAX: usize = 256;
+
+fn keeper_config<'a>(
+    keeper: &AccountView,
+    config: &'a AccountView,
+    program_id: &Address,
+) -> Result<&'a Config, ProgramError> {
+    let state = load_config(config, program_id)?;
+    if !keeper.is_signer() || !state.is_keeper(keeper.address()) {
+        return Err(Error::Unauthorized.into());
+    }
+    Ok(state)
+}
+
+/// 7 `ListSeries` (rollup; keeper): `[keeper (s), config, series (w), board
+/// (w)]`, data `slot u8, asset u8, expiry i64, buy_until i64, max_cap_bps
+/// u16, max_notional u64`.
+///
+/// The slot must be free, or hold a series nobody holds a position in that
+/// is finalised or past its `buy_until`. Buying ends no later than the
+/// start of the fixing window. Clears the slot's quotes and samples.
+pub fn list_series(
+    program_id: &Address,
+    accounts: &[AccountView],
+    data: &mut Reader,
+) -> ProgramResult {
+    let [keeper, config, series, board, ..] = accounts else {
+        return Err(ProgramError::NotEnoughAccountKeys);
+    };
+    let slot = data.u8()? as usize;
+    let asset = data.u8()?;
+    let expiry = data.i64()?;
+    let buy_until = data.i64()?;
+    let max_cap_bps = data.u16()?;
+    let max_notional = data.u64()?;
+    let state = keeper_config(keeper, config, program_id)?;
+    let table = load_series(series, program_id)?;
+    let board = load_board_mut(board, program_id)?;
+    let now = now()?;
+    let limits = state
+        .assets
+        .get(asset as usize)
+        .ok_or(Error::InvalidInstruction)?;
+    if limits.enabled == 0 {
+        return Err(Error::AssetDisabled.into());
+    }
+    let current = table.series.get(slot).ok_or(Error::InvalidInstruction)?;
+    let idle = current.positions == 0
+        && (matches!(current.state, SERIES_SETTLED | SERIES_FALLBACK) || now >= current.buy_until);
+    if current.state != SERIES_FREE && !idle {
+        return Err(Error::SlotBusy.into());
+    }
+    if buy_until <= now || buy_until > expiry.saturating_sub(FIXING_WINDOW) || max_notional == 0 {
+        return Err(Error::InvalidInstruction.into());
+    }
+    if max_cap_bps == 0 || max_cap_bps > limits.max_cap_bps {
+        return Err(Error::CapAboveLimit.into());
+    }
+    if max_notional > limits.max_series_notional {
+        return Err(Error::SeriesFull.into());
+    }
+    table.next_id = table
+        .next_id
+        .checked_add(1)
+        .ok_or(KitError::ArithmeticOverflow)?;
+    table.series[slot] = Series {
+        id: table.next_id,
+        asset,
+        state: SERIES_OPEN,
+        max_cap_bps,
+        expiry,
+        buy_until,
+        open_notional: 0,
+        max_notional,
+        positions: 0,
+        _pad: [0; 4],
+        _reserved: [0; 16],
+    };
+    board.quotes[slot] = Quote::empty(table.next_id);
+    Ok(())
+}
+
+/// Whether the fixing of `series` is still to be made; `quote` is its own
+/// board entry ([`Quote::of`]). A settled series whose entry has no fixing
+/// lost it with the board (a rollup restart may drop ephemeral accounts),
+/// so it is fixed again. It keeps its settled state meanwhile: a series
+/// that was fixed once never falls back.
+fn unfixed(series: &Series, quote: &Quote) -> bool {
+    matches!(series.state, SERIES_OPEN | SERIES_SAMPLING)
+        || (series.state == SERIES_SETTLED && quote.settle_price == 0)
+}
+
+/// 14 `Sample` (rollup; anyone, and the crank): `[series (w), board (w)]`,
+/// data `slot u8`. Adds the asset's board price to the fixing.
+///
+/// Allowed from the start of the fixing window; after expiry only while the
+/// fixing is short of its samples. The price must be at most 10 s old and
+/// the previous sample at least 10 s back.
+pub fn sample(program_id: &Address, accounts: &[AccountView], data: &mut Reader) -> ProgramResult {
+    let [series, board, ..] = accounts else {
+        return Err(ProgramError::NotEnoughAccountKeys);
+    };
+    let slot = data.u8()? as usize;
+    let table = load_series(series, program_id)?;
+    let board = load_board_mut(board, program_id)?;
+    let listed = table
+        .series
+        .get_mut(slot)
+        .ok_or(Error::InvalidInstruction)?;
+    let price = board
+        .assets
+        .get(listed.asset as usize)
+        .ok_or(KitError::InvalidAccount)?
+        .slot;
+    let quote = board.quotes[slot].of(listed.id);
+    let now = now()?;
+    if !unfixed(listed, quote) {
+        return Err(Error::SeriesClosed.into());
+    }
+    if now < listed.expiry - FIXING_WINDOW || (now >= listed.expiry && quote.fix_n >= MIN_SAMPLES) {
+        return Err(Error::OutsideWindow.into());
+    }
+    if !price.is_fresh(now, MAX_PRICE_AGE) {
+        return Err(Error::StalePrice.into());
+    }
+    if quote.fix_n > 0 && now - quote.last_sample < SAMPLE_SPACING {
+        return Err(Error::SampleTooSoon.into());
+    }
+    quote.fix_sum = quote
+        .fix_sum
+        .checked_add(price.value as u64)
+        .ok_or(KitError::ArithmeticOverflow)?;
+    quote.fix_n += 1;
+    quote.last_sample = now;
+    if listed.state == SERIES_OPEN {
+        listed.state = SERIES_SAMPLING;
+    }
+    Ok(())
+}
+
+/// 15 `Finalize` (rollup; anyone): `[series (w), board (w)]`, data `slot
+/// u8`. At or after expiry: with enough samples the fixing is their average
+/// and the series is settled. Still short 24 hours after expiry, a series
+/// that was never fixed falls back: its positions get their notional back.
+pub fn finalize(
+    program_id: &Address,
+    accounts: &[AccountView],
+    data: &mut Reader,
+) -> ProgramResult {
+    let [series, board, ..] = accounts else {
+        return Err(ProgramError::NotEnoughAccountKeys);
+    };
+    let slot = data.u8()? as usize;
+    let table = load_series(series, program_id)?;
+    let board = load_board_mut(board, program_id)?;
+    let listed = table
+        .series
+        .get_mut(slot)
+        .ok_or(Error::InvalidInstruction)?;
+    let quote = board.quotes[slot].of(listed.id);
+    let now = now()?;
+    if !unfixed(listed, quote) {
+        return Err(Error::SeriesClosed.into());
+    }
+    if now < listed.expiry {
+        return Err(Error::NotExpired.into());
+    }
+    if quote.fix_n >= MIN_SAMPLES {
+        // Every sample was a positive price, so the average is positive.
+        quote.settle_price = quote.fix_sum / u64::from(quote.fix_n);
+        listed.state = SERIES_SETTLED;
+    } else if listed.state != SERIES_SETTLED && now >= listed.expiry.saturating_add(FALLBACK_AFTER)
+    {
+        listed.state = SERIES_FALLBACK;
+    } else {
+        return Err(Error::FixingIncomplete.into());
+    }
+    Ok(())
+}
+
+/// The seed of the crank that samples series `id` in `slot`.
+pub fn crank_seed(slot: u8, id: u32) -> [u8; 32] {
+    let mut seed = [0u8; 32];
+    seed[..13].copy_from_slice(b"buffer-sample");
+    seed[13] = slot;
+    seed[14..18].copy_from_slice(&id.to_le_bytes());
+    seed
+}
+
+/// 26 `ScheduleSample` (rollup; keeper): `[keeper (s), config, checkpoint
+/// (w), series, board, crank (w), magic_vault (w), magic_program,
+/// hydra_program]`, data `slot u8`.
+///
+/// From a minute before the fixing window opens until expiry: creates a
+/// Hydra crank, sponsored by the checkpoint account, that sends `Sample`
+/// for the slot every 10 s, at most 180 times. The keeper that signs may
+/// cancel it. In local mode only the checks run.
+pub fn schedule_sample(
+    program_id: &Address,
+    accounts: &[AccountView],
+    data: &mut Reader,
+) -> ProgramResult {
+    let [keeper, config, checkpoint, series, board, crank_view, magic_vault, magic_program, hydra_program, ..] =
+        accounts
+    else {
+        return Err(ProgramError::NotEnoughAccountKeys);
+    };
+    let slot = data.u8()?;
+    let state = keeper_config(keeper, config, program_id)?;
+    let table = load::<SeriesTable, 1>(series, &[SERIES_SEED], program_id, false)?;
+    load_board(board, program_id)?;
+    let listed = table
+        .series
+        .get(slot as usize)
+        .ok_or(Error::InvalidInstruction)?;
+    if !matches!(listed.state, SERIES_OPEN | SERIES_SAMPLING) {
+        return Err(Error::SeriesClosed.into());
+    }
+    let now = now()?;
+    if now < listed.expiry - FIXING_WINDOW - SCHEDULE_LEAD || now >= listed.expiry {
+        return Err(Error::OutsideWindow.into());
+    }
+    if !state.rollup() {
+        return Ok(());
+    }
+    let ckpt = load_checkpoint_mut(checkpoint, program_id)?;
+    let seed = crank_seed(slot, listed.id);
+    let (expected, _) = crank::find_ephemeral_crank_pda(checkpoint.address().as_array(), &seed);
+    if *magic_vault.address() != magicblock::EPHEMERAL_VAULT_ID
+        || *magic_program.address() != magicblock::MAGIC_PROGRAM_ID
+        || *hydra_program.address() != crank::HYDRA_EPHEMERAL_PROGRAM_ID
+        || *crank_view.address() != expected
+    {
+        return Err(KitError::MagicBlockInvalidAccount.into());
+    }
+    // Exactly what Hydra will send: `Sample` over the table and the board.
+    // No signer, and neither the crank nor the cranker.
+    let metas = [
+        crank::SchedMeta::writable(series.address().to_bytes()),
+        crank::SchedMeta::writable(board.address().to_bytes()),
+    ];
+    let bump = [ckpt.bump];
+    let sponsor = seeds!(CHECKPOINT_SEED, &bump);
+    // rollup-kit's `crank::schedule` runs forever; this one is bounded, so
+    // the official call is made directly.
+    crank::ephemeral::create::<SCHEDULE_DATA_MAX>(
+        checkpoint,
+        crank_view,
+        magic_vault,
+        magic_program,
+        &crank::CreateArgs {
+            seed,
+            authority: keeper.address().to_bytes(),
+            start_slot: 0,
+            interval_slots: SAMPLE_INTERVAL_SLOTS,
+            remaining: SAMPLE_RUNS,
+            priority_tip: 0,
+            cu_limit: 0,
+            scheduled: &[crank::ScheduledIx {
+                program_id: program_id.to_bytes(),
+                metas: &metas,
+                data: &[opcode::SAMPLE, slot],
+            }],
+        },
+        &[Signer::from(&sponsor)],
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_fixing_lost_with_the_board_is_made_again() {
+        let mut series = Series {
+            id: 1,
+            asset: 0,
+            state: SERIES_OPEN,
+            max_cap_bps: 0,
+            expiry: 0,
+            buy_until: 0,
+            open_notional: 0,
+            max_notional: 0,
+            positions: 0,
+            _pad: [0; 4],
+            _reserved: [0; 16],
+        };
+        let mut quote = Quote::EMPTY;
+        assert!(unfixed(&series, &quote));
+        series.state = SERIES_SAMPLING;
+        assert!(unfixed(&series, &quote));
+        series.state = SERIES_SETTLED;
+        assert!(
+            unfixed(&series, &quote),
+            "settled, but the board has no fixing"
+        );
+        quote.settle_price = 5;
+        assert!(!unfixed(&series, &quote));
+        for state in [SERIES_FREE, SERIES_FALLBACK] {
+            series.state = state;
+            assert!(!unfixed(&series, &Quote::EMPTY));
+        }
+    }
+
+    #[test]
+    fn a_board_entry_of_another_listing_is_emptied_before_use() {
+        let mut quote = Quote {
+            cap_bps: [1, 2, 3],
+            fix_n: 20,
+            quote_time: 5,
+            fix_sum: 99,
+            last_sample: 7,
+            settle_price: 4,
+            ..Quote::empty(2)
+        };
+        let kept = quote;
+        assert_eq!(*quote.of(2), kept, "its own listing: untouched");
+        assert_eq!(*quote.of(1), Quote::empty(1));
+        assert_eq!(quote, Quote::empty(1));
+        assert_eq!(Quote::EMPTY, Quote::empty(0));
+    }
+
+    #[test]
+    fn crank_seeds_differ_per_slot_and_listing() {
+        let seed = crank_seed(3, 0x0102_0304);
+        assert_eq!(&seed[..13], b"buffer-sample");
+        assert_eq!(seed[13..18], [3, 4, 3, 2, 1]);
+        assert_eq!(seed[18..], [0; 14]);
+        assert_ne!(crank_seed(3, 1), crank_seed(4, 1));
+        assert_ne!(crank_seed(3, 1), crank_seed(3, 2));
+        assert_eq!(SAMPLE_RUNS, 180);
+    }
+}

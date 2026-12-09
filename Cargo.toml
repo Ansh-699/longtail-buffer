@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/pricing", "services/bufferd"]
+members = ["crates/pricing", "programs/buffer", "services/bufferd"]
 
 # Same profiles as rollup-kit and Equinox, so artifacts of shared
 # dependencies are reused from a shared target directory.
