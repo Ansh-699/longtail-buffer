@@ -554,6 +554,8 @@ impl Walk {
             assert_err(sent, Error::InvalidInstruction);
         } else {
             sent.expect("LpRequestRedeem");
+            // The delay starts now: redeeming at once is refused.
+            assert_err(self.world.lp_redeem(&owner), Error::RedeemLocked);
         }
     }
 
