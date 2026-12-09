@@ -529,7 +529,7 @@ impl World {
         }
     }
 
-    pub fn quotes_as(&mut self, reporter: &Keypair, quotes: &[(u8, [u16; 3])]) -> Sent {
+    pub fn quotes_ix(&self, reporter: &Address, quotes: &[(u8, [u16; 3])]) -> Instruction {
         let mut data = vec![POST_QUOTES, quotes.len() as u8];
         for (slot, caps) in quotes {
             data.push(*slot);
@@ -537,8 +537,13 @@ impl World {
                 data.extend_from_slice(&cap.to_le_bytes());
             }
         }
-        let accounts = vec![rs(reporter.pubkey()), r(config()), r(series()), w(board())];
-        self.env.send(self.env.ix(data, accounts), &[reporter])
+        let accounts = vec![rs(*reporter), r(config()), r(series()), w(board())];
+        self.env.ix(data, accounts)
+    }
+
+    pub fn quotes_as(&mut self, reporter: &Keypair, quotes: &[(u8, [u16; 3])]) -> Sent {
+        let ix = self.quotes_ix(&reporter.pubkey(), quotes);
+        self.env.send(ix, &[reporter])
     }
 
     pub fn quote(&mut self, slot: u8, caps: [u16; 3]) -> Sent {
@@ -546,11 +551,16 @@ impl World {
         self.quotes_as(&reporter, &[(slot, caps)])
     }
 
-    pub fn post_mark_as(&mut self, reporter: &Keypair, mark: u64) -> Sent {
+    pub fn post_mark_ix(&self, reporter: &Address, mark: u64) -> Instruction {
         let mut data = vec![POST_POOL_MARK];
         data.extend_from_slice(&mark.to_le_bytes());
-        let accounts = vec![rs(reporter.pubkey()), r(config()), r(pool()), w(board())];
-        self.env.send(self.env.ix(data, accounts), &[reporter])
+        let accounts = vec![rs(*reporter), r(config()), r(pool()), w(board())];
+        self.env.ix(data, accounts)
+    }
+
+    pub fn post_mark_as(&mut self, reporter: &Keypair, mark: u64) -> Sent {
+        let ix = self.post_mark_ix(&reporter.pubkey(), mark);
+        self.env.send(ix, &[reporter])
     }
 
     pub fn post_mark(&mut self, mark: u64) -> Sent {
