@@ -9,6 +9,11 @@
 //! shape, keeps them in memory only, and prints the pool's result.
 
 mod backtest;
+mod chain;
+mod hedger;
+mod keeper;
+mod quoter;
+mod risk;
 
 use anyhow::{anyhow, bail, Context, Result};
 use feed_kit::plan::Plan;

@@ -4,11 +4,15 @@ version = "0.1.0"
 edition = "2021"
 license = "Apache-2.0"
 publish = false
-description = "Buffer's service: reporter, quoter, keeper, shadow hedger, status endpoint and the backtest"
+description = "Buffer's service: reporter, quoter, keeper, hedger, status endpoint and the backtest"
 
 # Same versions and features as feed-kit, so one build of each is shared.
 [dependencies]
 feed-kit = { path = "../../../rollup-kit/crates/feed-kit" }
+# The on-chain program as a library: the service reads accounts with its
+# layouts and bounds what it sends with its own checks.
+buffer = { path = "../../programs/buffer" }
+rollup-kit = { path = "../../../rollup-kit/crates/rollup-kit", features = ["per"] }
 pricing = { path = "../../crates/pricing" }
 anyhow = "1"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "http2"] }

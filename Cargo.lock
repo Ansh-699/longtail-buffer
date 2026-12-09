@@ -628,9 +628,11 @@ name = "bufferd"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "buffer",
  "feed-kit",
  "pricing",
  "reqwest",
+ "rollup-kit",
  "serde",
  "serde_json",
  "tokio",
