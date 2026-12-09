@@ -50,24 +50,37 @@ pub fn ewma(returns: &[f64], half_life: f64, periods_per_year: f64) -> Option<f6
     Some((weighted / total * periods_per_year).sqrt())
 }
 
-/// The volatility the quoter prices with: the largest of the 30 day
-/// exponentially weighted estimate and the 7 day realised volatility of
-/// hourly closes, and 0.8 times the 24 hour realised volatility of minute
-/// closes (of the last 24 hourly closes when no minute bars are given).
-/// `None` with fewer than two hourly closes.
-pub fn sigma(hourly_closes: &[f64], minute_closes: &[f64]) -> Option<f64> {
-    let tail = |closes: &[f64], bars: usize| -> Vec<f64> {
-        log_returns(&closes[closes.len().saturating_sub(bars + 1)..])
+/// The largest of the three estimates the quoter uses, from closes of any
+/// bar size: the 30 day exponentially weighted volatility (half-life 10
+/// days), the 7 day realised volatility, and 0.8 times the 24 hour realised
+/// volatility (left out when a day has fewer than 24 bars). `None` with
+/// fewer than two closes.
+pub fn sigma_from_bars(closes: &[f64], bars_per_day: usize) -> Option<f64> {
+    let per_year = 365.0 * bars_per_day as f64;
+    let tail = |days: usize| tail_returns(closes, days * bars_per_day);
+    let half_life = EWMA_HALF_LIFE_HOURS / 24.0 * bars_per_day as f64;
+    let slow = ewma(&tail(SLOW_BARS / 24), half_life, per_year)?;
+    let week = realised(&tail(WEEK_BARS / 24), per_year)?;
+    let day = if bars_per_day >= 24 {
+        realised(&tail(1), per_year).unwrap_or(0.0)
+    } else {
+        0.0
     };
-    let slow = ewma(
-        &tail(hourly_closes, SLOW_BARS),
-        EWMA_HALF_LIFE_HOURS,
-        HOURS_PER_YEAR,
-    )?;
-    let week = realised(&tail(hourly_closes, WEEK_BARS), HOURS_PER_YEAR)?;
-    let day = realised(&tail(minute_closes, DAY_MINUTES), MINUTES_PER_YEAR)
-        .or_else(|| realised(&tail(hourly_closes, 24), HOURS_PER_YEAR))?;
     Some(slow.max(week).max(DAY_WEIGHT * day))
+}
+
+/// The volatility the quoter prices with: [`sigma_from_bars`] of hourly
+/// closes, and 0.8 times the 24 hour realised volatility of minute closes
+/// when those are given.
+pub fn sigma(hourly_closes: &[f64], minute_closes: &[f64]) -> Option<f64> {
+    let hourly = sigma_from_bars(hourly_closes, 24)?;
+    let day = realised(&tail_returns(minute_closes, DAY_MINUTES), MINUTES_PER_YEAR);
+    Some(hourly.max(DAY_WEIGHT * day.unwrap_or(0.0)))
+}
+
+/// Log returns of the last `bars` bars.
+fn tail_returns(closes: &[f64], bars: usize) -> Vec<f64> {
+    log_returns(&closes[closes.len().saturating_sub(bars + 1)..])
 }
 
 #[cfg(test)]
@@ -148,6 +161,30 @@ mod tests {
 
         assert_eq!(sigma(&[100.0], &[]), None);
         assert_eq!(sigma(&[], &[]), None);
+    }
+
+    #[test]
+    fn daily_bars_use_the_slow_and_weekly_estimates_only() {
+        // 23 quiet days, then 7 loud ones, then one very loud last day.
+        let mut returns = vec![0.01f64; 23];
+        returns.extend(vec![0.03; 6]);
+        returns.push(0.09);
+        let mut price = 100.0;
+        let mut closes = vec![price];
+        for (i, r) in returns.iter().enumerate() {
+            price *= if i % 2 == 0 { r.exp() } else { (-r).exp() };
+            closes.push(price);
+        }
+        let week = realised(&returns[23..], 365.0).unwrap();
+        let slow = ewma(&returns, 10.0, 365.0).unwrap();
+        assert!(week > slow);
+        assert!((sigma_from_bars(&closes, 1).unwrap() - week).abs() < 1e-12);
+        // The last day alone (0.8 * 0.09 * sqrt(365) = 1.38) would be larger
+        // still: one daily bar is not a 24 hour estimate.
+        assert!(0.8 * 0.09 * 365f64.sqrt() > week);
+        // Hourly closes agree with `sigma` when no minute bars are given.
+        let hourly = zigzag(0.004, 720);
+        assert_eq!(sigma_from_bars(&hourly, 24), sigma(&hourly, &[]));
     }
 
     #[test]
