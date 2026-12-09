@@ -1,0 +1,61 @@
+name: buffer
+
+on:
+  workflow_dispatch:
+  push:
+  pull_request:
+
+# NEVER RUN: this repository has no remote. It also cannot run as it stands,
+# because the Rust crates and package.json depend on rollup-kit by path
+# (../rollup-kit). Either check rollup-kit out next to this repository (the
+# second checkout step below, once it has a remote) or switch the
+# dependencies to a pinned git revision first.
+jobs:
+  all:
+    runs-on: ubuntu-24.04
+    env:
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: buffer
+      # - uses: actions/checkout@v4
+      #   with: { repository: <owner>/rollup-kit, ref: <pinned commit>, path: rollup-kit }
+      - uses: actions-rust-lang/setup-rust-toolchain@v1
+        with:
+          components: rustfmt
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.34.9
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Install the Agave toolchain rollup-kit pins
+        run: |
+          source rollup-kit/toolchain/runtime.env
+          sh -c "$(curl --fail --location --proto '=https' --tlsv1.2 "https://release.anza.xyz/v${AGAVE_VERSION}/install")"
+          echo "$HOME/.local/share/solana/install/active_release/bin" >> "$GITHUB_PATH"
+
+      - name: Secret scan
+        working-directory: buffer
+        run: bash scripts/secret-scan.sh
+
+      - name: Format
+        working-directory: buffer
+        run: cargo fmt --all --check
+
+      - name: Pricing and service tests
+        working-directory: buffer
+        run: cargo test -p pricing -p bufferd
+
+      - name: Build the program and run it in LiteSVM (fails when the client fixtures are stale)
+        working-directory: buffer
+        run: |
+          cargo build-sbf --manifest-path programs/buffer/Cargo.toml --features bpf-entrypoint --sbf-out-dir target/deploy
+          cargo test -p buffer --features runtime-tests
+
+      - name: Client, app model and relayer tests
+        run: |
+          (cd rollup-kit && pnpm install --frozen-lockfile)
+          cd buffer && pnpm install --frozen-lockfile && pnpm typecheck && pnpm test

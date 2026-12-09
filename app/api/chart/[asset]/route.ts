@@ -13,7 +13,7 @@ export async function GET(_request: Request, { params }: { params: Promise<{ ass
   const pro = process.env.COINGECKO_PLAN === "pro";
   const base = pro ? "https://pro-api.coingecko.com/api/v3" : "https://api.coingecko.com/api/v3";
   const headers: Record<string, string> = { accept: "application/json", "user-agent": "buffer-web/0.1" };
-  if (key) headers[pro ? "x-cg-pro-api-key" : "x-cg-demo-api-key"] = key;
+  if (key) headers[`x-cg-${pro ? "pro" : "demo"}-api-key`] = key;
   const response = await fetch(`${base}/coins/${asset.coingeckoId}/market_chart?vs_currency=usd&days=30`, { headers });
   if (!response.ok) return json({ error: "No chart right now.", points: [] }, 502);
   const body = (await response.json()) as { prices?: [number, number][] };

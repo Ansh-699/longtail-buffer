@@ -1,0 +1,133 @@
+# Buffer: architecture
+
+A position is a cash-settled agreement in USDC on the price of one asset over one term. Losses inside the buffer (5, 10 or 20%) are absorbed; gains are paid up to a cap fixed when the position opens. The user pays no premium and no fee. The other side is a pool that moves the position's largest possible gain out of its free cash the moment the position opens, so it can always pay.
+
+```
+Browser (Privy embedded wallet)
+   |-- Solana ----> Config, vault, Receipt                      never delegated
+   |                OpenAccount and Deposit go through the relayer (it pays fee and rent)
+   '-- rollup ----> User, Ticket, Pool, SeriesTable, Checkpoint  delegated, committed at checkpoints
+                    Board: prices, volatility, caps, fixing      ephemeral, can never be committed
+bufferd (Rust): market -> reporter | quoter | keeper | hedger (paper venue) | /status
+Hydra crank: Sample every 10 s in each fixing window
+Magic Action: commit of a Ticket -> PayWithdrawal on Solana
+```
+
+## Accounts
+
+| Account | Seeds | Where | Bytes | Holds |
+| --- | --- | --- | --- | --- |
+| `Config` | `config` | Solana | 640 | admin, guardian, two reporters, keeper, treasury, mint, vault, validator, pause bits, fees, utilisation limit, redeem delay, 16 per-asset limits |
+| vault | `vault` (authority `vault-authority`) | Solana | 165 | the USDC |
+| `Receipt` | `receipt`, owner | Solana | 96 | deposited and paid totals, who paid the rent |
+| `User` | `user`, owner | delegated | 512 | cash, checkpoint record, pool shares, redemption request, 8 inline positions |
+| `Ticket` | `ticket`, owner | delegated | 80 | total withdrawals asked for; committed on every request |
+| `Checkpoint` | `checkpoint` | delegated | 80 | checkpoint state; the program's fee payer and sponsor in the rollup |
+| `Pool` | `pool` | delegated | 160 | free cash, locked, escrow, least liability, shares, fees owed |
+| `SeriesTable` | `series` | delegated | 8,208 | 128 series: id, asset, state, cap limit, expiry, buy-until, open and largest notional, position count |
+| `Board` | `board` | ephemeral | 6,816 | per asset: price slot, volatility, drift; per series slot: three caps, quote time, fixing sum and count, settlement price; the pool's liability mark |
+
+One table instead of a hundred series accounts means one delegation and one commit, under the 10,240 byte limit. In local mode (validator all zeros) nothing is delegated, the board is an ordinary program account and nothing is committed, which is how LiteSVM runs every instruction.
+
+## Instructions
+
+| Op | Name | Layer | Signer | What it does |
+| --- | --- | --- | --- | --- |
+| 0, 1, 2, 31 | InitConfig, SetRoles, SetPause, SetAsset | Solana | admin (guardian may add pause bits) | setup and limits |
+| 3 | InitSingletons | Solana | admin | creates and delegates Checkpoint, Pool, SeriesTable; the checkpoint takes 867,200 lamports along for the board and the cranks |
+| 4 | OpenAccount | Solana | payer, owner | creates Receipt, User, Ticket; delegates the last two; a relayer can pay |
+| 5 | Deposit | Solana | owner | USDC to the vault; raises the receipt. The rollup credits it lazily |
+| 6 | InitBoard | rollup | keeper | creates the ephemeral board, sponsored by the checkpoint account; does nothing if it exists |
+| 7 | ListSeries | rollup | keeper | into a free slot, or one nobody holds that is finalised or past buying |
+| 8 | PostPrice | rollup | reporter | rollup-kit's `check_post`: positive, confidence under 1%, newer, at most 0.5% plus 0.1% a second |
+| 9 | PostQuotes | rollup | reporter | up to 32 series, each cap at most the series' limit |
+| 10 | Buy | rollup | owner | below |
+| 11, 12 | RequestExit, CancelExit | rollup | owner | sets or clears the position's minimum |
+| 13 | FillExit | rollup | reporter | between the owner's minimum and the program's ceiling, at a fresh price |
+| 14 | Sample | rollup | anyone, the crank | adds the board price to the fixing: in the window, 10 s apart, price at most 10 s old |
+| 15 | Finalize | rollup | anyone | at expiry with 108 samples: the average. Still short 24 h later: the series falls back |
+| 16 | SettlePosition | rollup | anyone | pays the payoff at the fixing, or the notional if the series fell back |
+| 17 | PostPoolMark | rollup | reporter | between the least and the most the pool can owe |
+| 18, 19, 20 | LpDeposit, LpRequestRedeem, LpRedeem | rollup | owner | shares at net asset value; redeem after the delay, from free cash, inside the utilisation limit |
+| 21, 22, 23 | BeginCheckpoint, CheckpointUser, FinishCheckpoint | rollup | keeper, anyone, keeper | below |
+| 24 | RequestWithdrawal | rollup | owner | debits cash, raises the ticket, commits it with op 25 as its action |
+| 25 | PayWithdrawal | Solana | anyone | pays `min(ticket, checkpoint cap) - paid` to the owner's own token account; idempotent |
+| 26 | ScheduleSample | rollup | keeper | a Hydra crank: `Sample(slot)` every 200 slots, 180 runs |
+| 27, 28 | CollectFees, Donate | rollup | admin, owner | fees to the treasury's account; cash to the pool for no shares |
+| 29, 30 | ReleaseAccount, CloseAccount | rollup, Solana | owner | commit and undelegate an empty account; close it and return the rent |
+
+## The money
+
+```
+payoff, with q = settle / strike, b the buffer, c the cap (integers, ONE = 1e9, rounds down):
+  q >= 1 + c     notional * (1 + c)
+  1 <= q         notional * q
+  1 - b <= q     notional
+  otherwise      notional * (q + b)
+
+Buy:    lock = ceil(notional * c);  fee = notional * protocol_fee (paid by the pool)
+        user.cash -= notional;  pool.escrow += notional
+        pool.cash -= lock + fee;  pool.locked += lock;  pool.fees_owed += fee
+        requires: series open and before buy_until, price <= 10 s old, quote <= 30 s old and of this listing,
+                  cap >= the user's minimum, notional >= 20 USDC and fits the series,
+                  pool.cash >= lock + fee, locked <= util_max * (cash + locked)
+Close:  user.cash += payout;  pool.cash += notional + lock - payout;  escrow and locked released
+        payout = payoff at the fixing | notional (fallback) | the fill value (early exit)
+Exit ceiling: min(payoff at the board price + lock / 2, notional + lock)
+NAV = cash + locked + escrow - liability, liability = the board's mark held in [min_liability, locked + escrow]
+```
+
+Invariants, checked after every step of a seeded random walk (`tests/runtime_property.rs`):
+
+1. `locked`, `escrow` and `min_liability` equal the sums over open positions, and no position is paid more than its notional plus its lock.
+2. The pool's free cash is never negative.
+3. The vault holds exactly every user's claim plus the pool's cash, locked capital, escrow and fees owed. No claim is negative; nobody is paid more than they asked for.
+4. Nothing the reporter or the keeper posts moves money, and what they may move (an exit fill, the share price) stays inside the program's bounds.
+5. A series that fell back pays every position its notional exactly.
+
+## Checkpoints and payouts
+
+User and pool state reach Solana only as one instant. `BeginCheckpoint` stops every instruction that moves cash between a user and the pool. `CheckpointUser` writes each changed account's withdrawal limit (`withdrawals debited + cash`) and commits it. `FinishCheckpoint` commits the series table, the pool, and the checkpoint account last. `PayWithdrawal` trusts a user's record only when a checkpoint with an id at least as high has landed, and pays only up to that record's limit plus deposits made since. So:
+
+* Money a user deposited is withdrawable at once. A gain is paid after the next checkpoint.
+* A rollup reset returns every account to its last committed state. The ticket was committed with each request, so the account re-debits what was already asked for and nothing is paid twice; a gain the reset undid is never paid.
+* The post-commit action is not atomic with its commit. `PayWithdrawal` reads only committed state and is idempotent, so anyone can send it again.
+
+Not covered: a reset that lands between the `CheckpointUser` commits and the `FinishCheckpoint` commits of one checkpoint restores users ahead of the pool. Solana refuses to pay those records (`CheckpointAhead`), but the rollup would restart from mixed state. Equinox v2 has the same window; closing it needs the rollup to restore from the last complete checkpoint only.
+
+## The board and the data rule
+
+Everything derived from CoinGecko data (prices, volatility, drift, caps, fixing samples, settlement prices, the pool mark) lives in the board. In the rollup the board is an ephemeral account, which cannot be committed, so none of it reaches Solana. What Solana holds is the product's own outcomes: amounts users agreed to, payouts, shares.
+
+Because the board can vanish (a rollup restart), nothing depends on it surviving: each board entry carries the id of the listing it belongs to and counts as empty for any other; a settled series whose fixing is gone is sampled and finalised again before anyone is paid; a series that was fixed once never falls back.
+
+The reporter is trusted only inside bounds the program checks: a price may move 0.5% plus 0.1% a second (10% at most), a cap may not exceed the series' limit, an exit fill may not exceed the ceiling above or undercut the owner's minimum, and the pool mark must lie between the least and the most the pool can owe.
+
+## bufferd
+
+| Module | Decides | Tested on |
+| --- | --- | --- |
+| `risk` | which buffers are sold and how much may be open per asset, from the M0 backtest numbers | the table itself |
+| `market` | the price reading (cross-checked when an on-chain source is configured), the board's volatility, funding drift | synthetic closes, a hand-written `/derivatives` sample |
+| `quoter` | caps for the tiers on offer, exit fills inside the program's own ceiling, the pool mark | the pricing crate |
+| `keeper` | listing, the fixing, settlement, checkpoints, payout retries | constructed account states |
+| `hedger` | the perp position that offsets the book, the rebalance band, the paper venue, what the pool is owed | constructed books and price paths |
+| `chain` | addresses, account reads, instruction encoders | the client fixtures, byte for byte |
+| `service` | the loops around all of it | compiles; never run against a cluster |
+
+What M0 changed (see `06-m0-findings.md` in the design folder and `services/bufferd/src/risk.rs`):
+
+* An unhedged pool lost on every case, so the hedger is a real module, not a log line. It computes the target from the Black-76 deltas of every open position, trades a venue behind a trait when the gap is worth more than 25 dollars and 5% of the target, and keeps a ledger of what the pool is owed, which a live venue would pay through `Donate`. Only the paper venue exists; with it nothing is donated, because paper profit is not money.
+* Only buffers on which the hedged pool made money are quoted: SOL at 10% and bitcoin at 5%. Every other tier is posted with a cap of zero, which `Buy` refuses.
+* Open notional per asset is limited so that a repeat of the worst backtested day costs about a tenth of the pool: 31% of the pool's value on SOL (worst position -32%), 111% on bitcoin (-9%). A new series takes at most two thirtieths of that.
+* A series is listed only if the quoter has a cap of at least 2% for it and the pool has room for it. Only 30 day terms were backtested, so only those are listed.
+
+## Where this differs from the design file
+
+* `Config` is 640 bytes (a treasury key and reserved space), not 512; the board is 6,816 bytes with `fix_sum` as `u64` and a `series_id` per entry.
+* The pool's liability mark lives on the board, not in the pool: it is derived from market data and must not be committed.
+* `SetAsset` is its own opcode (31).
+* The fixing needs no legacy `ScheduleTask`: the crank is Hydra, through the official crate.
+* The service's endpoints are `/status` and `/healthz` (feed-kit's router), not `/v1/status`.
+* The reporter polls REST every 10 s and reposts every 4 s while the source is under two minutes old. There is no WebSocket client and no minute bars, and RWA (tokenized stock) assets are not listed.
+* The hedger is not a shadow log (M0), and tiers and sizes are set from M0 as described above.
