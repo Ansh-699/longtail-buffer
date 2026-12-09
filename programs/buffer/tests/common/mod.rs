@@ -444,6 +444,27 @@ impl World {
     }
 
     #[allow(clippy::too_many_arguments)]
+    pub fn post_price_ix(
+        &self,
+        reporter: &Address,
+        asset: u8,
+        price: i64,
+        confidence: u64,
+        publish_time: i64,
+        vol_bps: u32,
+        fwd_bps: i32,
+    ) -> Instruction {
+        let mut data = vec![POST_PRICE, asset];
+        data.extend_from_slice(&price.to_le_bytes());
+        data.extend_from_slice(&confidence.to_le_bytes());
+        data.extend_from_slice(&publish_time.to_le_bytes());
+        data.extend_from_slice(&vol_bps.to_le_bytes());
+        data.extend_from_slice(&fwd_bps.to_le_bytes());
+        let accounts = vec![rs(*reporter), r(config()), w(board())];
+        self.env.ix(data, accounts)
+    }
+
+    #[allow(clippy::too_many_arguments)]
     pub fn post_price_as(
         &mut self,
         reporter: &Keypair,
@@ -454,14 +475,16 @@ impl World {
         vol_bps: u32,
         fwd_bps: i32,
     ) -> Sent {
-        let mut data = vec![POST_PRICE, asset];
-        data.extend_from_slice(&price.to_le_bytes());
-        data.extend_from_slice(&confidence.to_le_bytes());
-        data.extend_from_slice(&publish_time.to_le_bytes());
-        data.extend_from_slice(&vol_bps.to_le_bytes());
-        data.extend_from_slice(&fwd_bps.to_le_bytes());
-        let accounts = vec![rs(reporter.pubkey()), r(config()), w(board())];
-        self.env.send(self.env.ix(data, accounts), &[reporter])
+        let ix = self.post_price_ix(
+            &reporter.pubkey(),
+            asset,
+            price,
+            confidence,
+            publish_time,
+            vol_bps,
+            fwd_bps,
+        );
+        self.env.send(ix, &[reporter])
     }
 
     /// Posts `price` at the current time, with 80% volatility and no drift.
