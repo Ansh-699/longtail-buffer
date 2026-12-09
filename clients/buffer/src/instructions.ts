@@ -63,13 +63,20 @@ function i32(value: number): Uint8Array {
 }
 
 export class BufferProgram {
-  private constructor(
-    readonly program: Address,
-    readonly mint: Address,
-    /** The MagicBlock validator the program was initialised with; the zero address in local mode. */
-    readonly validator: Address,
-    readonly pdas: Singletons,
-  ) {}
+  readonly program: Address;
+  readonly mint: Address;
+  /** The MagicBlock validator the program was initialised with; the zero address in local mode. */
+  readonly validator: Address;
+  readonly pdas: Singletons;
+
+  // Plain fields, not parameter properties: Node runs this file as it is
+  // (type stripping) for the scripts.
+  private constructor(program: Address, mint: Address, validator: Address, pdas: Singletons) {
+    this.program = program;
+    this.mint = mint;
+    this.validator = validator;
+    this.pdas = pdas;
+  }
 
   static async at(program: Address, mint: Address, validator: Address = ZERO_ADDRESS): Promise<BufferProgram> {
     return new BufferProgram(program, mint, validator, await singletons(program));

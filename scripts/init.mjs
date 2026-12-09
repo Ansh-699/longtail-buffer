@@ -1,0 +1,50 @@
+// Initialises a deployed program: config, roles, the two assets, the
+// delegated singletons and the board.
+//
+//   node scripts/init.mjs                         # dry run: prints every instruction
+//   node scripts/init.mjs --send --program <id> --mint <usdc mint> --validator <magicblock validator> \
+//        --keypair <admin.json> --keeper <keeper.json> --reporter <address> --guardian <address> --treasury <address>
+//
+// Never run by anything in this repository. Not yet run against a cluster.
+import { address } from "@solana/kit";
+import { banner, rpcFor, send } from "rollup-kit-web/scripts";
+
+import { CONSTANTS } from "../clients/buffer/src/index.ts";
+import { setup, signer, USDC, ZERO } from "./common.mjs";
+
+const { o, program } = await setup({ reporter: undefined, guardian: undefined, treasury: undefined, "protocol-fee-bps": "10", "exit-spread-bps": "50", "util-max-bps": "8000", "withdraw-fee": "0", "redeem-delay-s": "86400" });
+banner(o, `Initialise Buffer ${program.program}`);
+const admin = await signer(o, "keypair", o.keypair);
+const keeper = await signer(o, "keeper");
+const other = (name) => (o[name] ? address(o[name]) : admin.address);
+const settings = {
+  protocolFeeBps: Number(o["protocol-fee-bps"]),
+  exitSpreadBps: Number(o["exit-spread-bps"]),
+  utilMaxBps: Number(o["util-max-bps"]),
+  withdrawFee: BigInt(o["withdraw-fee"]),
+  redeemDelayS: Number(o["redeem-delay-s"]),
+};
+const [l1, er] = [rpcFor(o.l1), rpcFor(o.er)];
+
+await send(o, l1, "InitConfig", [program.initConfig({ admin: admin.address, settings })], admin);
+await send(
+  o,
+  l1,
+  "SetRoles",
+  [program.setRoles({ admin: admin.address, newAdmin: ZERO, guardian: other("guardian"), reporters: [other("reporter"), ZERO], keeper: keeper.address, treasury: other("treasury"), settings })],
+  admin,
+);
+// The per-series limit is the admin's ceiling; the keeper lists far less
+// (see services/bufferd/src/risk.rs).
+for (const [asset, maxCapBps] of [
+  [0, 3_000],
+  [1, 2_000],
+]) {
+  await send(o, l1, `SetAsset ${asset}`, [program.setAsset({ admin: admin.address, asset, enabled: 1, settleSource: 0, maxCapBps, maxSeriesNotional: 250_000n * USDC })], admin);
+}
+// Creates and delegates the checkpoint account (which takes
+// SPONSOR_LAMPORTS into the rollup), the pool and the series table.
+console.log(`  the admin also pays ${CONSTANTS.SPONSOR_LAMPORTS} lamports into the checkpoint account for the board and the cranks`);
+await send(o, l1, "InitSingletons", [await program.initSingletons({ admin: admin.address })], admin);
+// In the rollup, once the delegation has been picked up.
+await send(o, er, "InitBoard (rollup)", [program.initBoard({ keeper: keeper.address })], keeper);

@@ -15,7 +15,11 @@
     "generate:fixtures": "pnpm run build:program && GENERATE_FIXTURES=1 cargo test -p buffer --features runtime-tests --test abi_fixtures && GENERATE_FIXTURES=1 cargo test -p pricing --test golden",
     "check:fixtures": "pnpm run build:program && cargo test -p buffer --features runtime-tests --test abi_fixtures && cargo test -p pricing --test golden",
     "test": "vitest run",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "dev": "next dev",
+    "build": "next build",
+    "dry:init": "node scripts/init.mjs",
+    "dry:e2e": "node scripts/devnet-e2e.mjs"
   },
   "dependencies": {
     "@privy-io/react-auth": "3.42.0",
