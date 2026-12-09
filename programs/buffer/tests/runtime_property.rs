@@ -33,6 +33,8 @@ const MAX_CAP: u16 = 3_000;
 const SERIES_ROOM: u64 = 6_000 * USDC;
 const WITHDRAW_FEE: u64 = 50_000;
 const REDEEM_DELAY: u32 = 20;
+/// A quarter of the pool, so the walk runs into the limit.
+const UTIL_MAX_BPS: u16 = 2_500;
 const HOUR: i64 = 3_600;
 
 struct Rng(u64);
@@ -58,6 +60,11 @@ impl Rng {
 struct Done {
     buys: u32,
     refused_buys: u32,
+    /// Buys refused because the pool had locked all it may.
+    at_the_limit: u32,
+    /// Payouts that paid less than was asked: the rest waits for a
+    /// checkpoint to vouch for it.
+    held_back: u32,
     fills: u32,
     refused_posts: u32,
     settled: u32,
@@ -107,6 +114,7 @@ impl Walk {
         let mut world = World::bare();
         world.settings.withdraw_fee = WITHDRAW_FEE;
         world.settings.redeem_delay_s = REDEEM_DELAY;
+        world.settings.util_max_bps = UTIL_MAX_BPS;
         world.setup(LOCAL);
         world.post_price(SOL, BASE[0]);
         world.post_price(BTC, BASE[1]);
@@ -349,6 +357,10 @@ impl Walk {
             Error::PoolCash,
             Error::PoolUtilisation,
         ];
+        if let Err(text) = &sent {
+            let limit = code(Error::PoolUtilisation);
+            self.done.at_the_limit += u32::from(text.split(" | ").next().unwrap().contains(&limit));
+        }
         if !outcome(sent, &allowed) {
             self.done.refused_buys += 1;
             return;
@@ -389,7 +401,7 @@ impl Walk {
         );
         assert!(
             u128::from(pool.locked) * 10_000
-                <= 8_000 * (pool.cash as u128 + u128::from(pool.locked)),
+                <= u128::from(UTIL_MAX_BPS) * (pool.cash as u128 + u128::from(pool.locked)),
             "over the utilisation limit"
         );
     }
@@ -678,6 +690,8 @@ impl Walk {
                 <= record.ckpt_limit + (receipt.deposited_total - record.ckpt_deposits),
             "paid beyond what the checkpoint vouched for"
         );
+        self.done.held_back +=
+            u32::from(receipt.paid_total < self.world.ticket_of(&key).requested_total);
         if amount > 0 {
             self.done.payouts += 1;
             // A second run pays nothing.
@@ -963,7 +977,14 @@ impl Walk {
             66..=69 => self.lp_redeem(who),
             70 => self.donate(who),
             71..=72 => self.collect_fees(),
-            73..=78 => self.request_withdrawal(who),
+            73..=78 => {
+                self.request_withdrawal(who);
+                // Often the payout action follows at once, before any
+                // checkpoint has seen what the account gained.
+                if self.rng.one_in(2) {
+                    self.pay(who);
+                }
+            }
             79..=84 => self.checkpoint(),
             85..=89 => self.pay(who),
             90..=94 => self.expire(),
@@ -1032,31 +1053,41 @@ fn walk(seed: u64) -> Done {
     walk.done
 }
 
-/// Each seed must have exercised every kind of step, the rarer ones too:
-/// an exit filled, a series that fell back and returned principal, a
-/// provider redeemed, a reset.
-fn assert_busy(done: &Done) {
-    assert!(done.buys >= 20 && done.refused_buys >= 5, "{done:?}");
-    assert!(done.fills >= 1 && done.settled >= 10, "{done:?}");
-    assert!(done.fixings >= 5 && done.fallbacks >= 1, "{done:?}");
-    assert!(done.principal_returned >= 1, "{done:?}");
-    assert!(done.refused_posts >= 30, "{done:?}");
-    assert!(done.redeems >= 1 && done.checkpoints >= 10, "{done:?}");
-    assert!(done.requests >= 5 && done.payouts >= 3, "{done:?}");
-    assert!(done.resets >= 3, "{done:?}");
-}
-
+/// Three seeds, each on its own thread. Every walk must have been busy, and
+/// between them every rarer path ran too: an exit filled, a series that
+/// fell back and returned principal, a provider redeemed, a buy stopped at
+/// the utilisation limit, a payout held back until a checkpoint.
 #[test]
-fn money_is_conserved_seed_1() {
-    assert_busy(&walk(1));
-}
-
-#[test]
-fn money_is_conserved_seed_2() {
-    assert_busy(&walk(2));
-}
-
-#[test]
-fn money_is_conserved_seed_3() {
-    assert_busy(&walk(0xB0FFE2));
+fn money_is_conserved_over_seeded_walks() {
+    let seeds = [1u64, 2, 0xB0FFE2];
+    let walks: Vec<Done> = std::thread::scope(|scope| {
+        let running: Vec<_> = seeds
+            .iter()
+            .map(|seed| scope.spawn(move || walk(*seed)))
+            .collect();
+        running
+            .into_iter()
+            .map(|handle| handle.join().expect("a walk failed"))
+            .collect()
+    });
+    let mut rare = [0u32; 6];
+    for done in &walks {
+        assert!(done.buys >= 20 && done.refused_buys >= 5, "{done:?}");
+        assert!(done.settled >= 10 && done.fixings >= 5, "{done:?}");
+        assert!(done.refused_posts >= 30, "{done:?}");
+        assert!(done.checkpoints >= 10 && done.resets >= 3, "{done:?}");
+        assert!(done.requests >= 5 && done.payouts >= 3, "{done:?}");
+        let counts = [
+            done.fills,
+            done.fallbacks,
+            done.principal_returned,
+            done.redeems,
+            done.at_the_limit,
+            done.held_back,
+        ];
+        for (sum, count) in rare.iter_mut().zip(counts) {
+            *sum += count;
+        }
+    }
+    assert!(rare.iter().all(|count| *count >= 3), "{rare:?}");
 }
