@@ -1,0 +1,9 @@
+[package]
+name = "pricing"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+publish = false
+description = "Buffer's off-chain maths: Black-76, the cap solver, volatility estimators and position marks"
+
+[dependencies]

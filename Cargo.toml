@@ -1,0 +1,17 @@
+[workspace]
+resolver = "2"
+members = ["crates/pricing"]
+
+# Same profiles as rollup-kit and Equinox, so artifacts of shared
+# dependencies are reused from a shared target directory.
+[profile.release]
+codegen-units = 1
+lto = "fat"
+opt-level = 3
+overflow-checks = true
+
+[profile.dev]
+debug = 0
+
+[profile.test]
+debug = 0
