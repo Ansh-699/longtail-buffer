@@ -15,6 +15,7 @@ buffer = { path = "../../programs/buffer" }
 rollup-kit = { path = "../../../rollup-kit/crates/rollup-kit", features = ["per"] }
 pricing = { path = "../../crates/pricing" }
 anyhow = "1"
+base64 = "0.22"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "http2"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

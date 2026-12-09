@@ -1,0 +1,816 @@
+//! `bufferd run`: the loops. Each one reads, asks a pure module what to do
+//! and sends it; the decisions live in `market`, `quoter`, `keeper`,
+//! `hedger` and `risk` and are tested there. Nothing in this file has run
+//! against a cluster: there were no keys when it was written.
+//!
+//! | Loop | Every | Reads | Sends |
+//! | --- | --- | --- | --- |
+//! | market | 10 s, 1 h | CoinGecko price, 30 days of hourly closes | nothing |
+//! | reporter | 4 s | the board | `PostPrice` per asset |
+//! | quoter | 5 s | pool, series, board, users | `PostQuotes`, `FillExit`, `PostPoolMark` |
+//! | keeper | 10 s | the same, and mainnet's copies | listing, fixing, settlement, checkpoints, payouts |
+//! | hedger | 60 s | users, board | orders to the paper venue |
+
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use anyhow::{anyhow, Context, Result};
+use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
+use buffer::state::*;
+use feed_kit::{
+    budget::{Budget, Poll},
+    client::Client,
+    now_s,
+    plan::{Plan, PlanKind},
+    reference::Reading,
+    reporter::{Reporter, ReporterConfig},
+    rpc::Rpc,
+    solana::{b58, pubkey, sign_transaction, Instruction, Keypair, Pubkey},
+    status,
+};
+use rollup_kit::reference::Caps;
+use serde_json::{json, Value};
+
+use crate::backtest::MarketChart;
+use crate::chain::{read, Program};
+use crate::hedger::{self, AssetMark, Band, Ledger, PaperVenue, Venue};
+use crate::keeper::{self, Action, UserState};
+use crate::market::{self, Sourced, Ticker};
+use crate::quoter::{self, QuoteInputs};
+use crate::risk::{self, Product, PRODUCTS};
+
+/// Seconds between hedger passes.
+const HEDGE_EVERY_S: u64 = 60;
+
+fn var(name: &str) -> Result<String> {
+    std::env::var(name).map_err(|_| anyhow!("{name} is not set"))
+}
+
+fn var_or(name: &str, default: u64) -> Result<u64> {
+    match std::env::var(name) {
+        Ok(text) => text
+            .trim()
+            .parse()
+            .map_err(|_| anyhow!("{name} must be a whole number, not {text:?}")),
+        Err(_) => Ok(default),
+    }
+}
+
+/// What the market loop knows about one asset.
+#[derive(Clone, Debug, Default)]
+struct AssetData {
+    reference: Option<Sourced>,
+    primary: Option<Sourced>,
+    /// `(sigma, bps)` and when it was computed.
+    vol: Option<(f64, u32)>,
+    drift: f64,
+}
+
+#[derive(Default)]
+struct Shared {
+    market: Mutex<HashMap<u8, AssetData>>,
+    /// The last lines each loop logged, newest last.
+    log: Mutex<Vec<String>>,
+    hedge: Mutex<Value>,
+}
+
+impl Shared {
+    fn asset(&self, asset: u8) -> AssetData {
+        self.market
+            .lock()
+            .expect("market lock")
+            .get(&asset)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    fn note(&self, line: String) {
+        eprintln!("{line}");
+        let mut log = self.log.lock().expect("log lock");
+        log.push(format!("{} {line}", now_s()));
+        let extra = log.len().saturating_sub(100);
+        log.drain(..extra);
+    }
+}
+
+/// Everything the quoter, the keeper and the hedger read in one pass.
+struct Chain {
+    config: Config,
+    checkpoint: Checkpoint,
+    pool: Pool,
+    table: Box<SeriesTable>,
+    board: Option<Box<Board>>,
+    /// As the rollup shows them.
+    users: Vec<UserState>,
+    /// As mainnet shows them: the committed user account and ticket.
+    committed: Vec<UserState>,
+    committed_checkpoint: Option<Checkpoint>,
+}
+
+/// Owners of every account opened: the receipts never leave mainnet, so
+/// they are the list.
+async fn owners(l1: &Rpc, program: &Program) -> Result<Vec<Pubkey>> {
+    let filters = json!([
+        { "dataSize": size_of::<Receipt>() },
+        { "memcmp": { "offset": 0, "bytes": b58(b"BUFRCPT_") } },
+    ]);
+    let slice = json!({ "offset": core::mem::offset_of!(Receipt, owner), "length": 32 });
+    let result = l1
+        .call(
+            "getProgramAccounts",
+            json!([b58(&program.id), { "encoding": "base64", "filters": filters, "dataSlice": slice }]),
+        )
+        .await?;
+    result
+        .as_array()
+        .ok_or_else(|| anyhow!("getProgramAccounts: no list"))?
+        .iter()
+        .map(|entry| {
+            let data = entry["account"]["data"][0]
+                .as_str()
+                .ok_or_else(|| anyhow!("getProgramAccounts: no data"))?;
+            B64.decode(data)?
+                .try_into()
+                .map_err(|_| anyhow!("getProgramAccounts: an owner is not 32 bytes"))
+        })
+        .collect()
+}
+
+async fn accounts(rpc: &Rpc, keys: &[Pubkey]) -> Result<Vec<Option<Vec<u8>>>> {
+    let mut out = Vec::with_capacity(keys.len());
+    for chunk in keys.chunks(100) {
+        out.extend(rpc.multiple_accounts(chunk).await?);
+    }
+    Ok(out)
+}
+
+async fn load(program: &Program, l1: &Rpc, er: &Rpc, owners: &[Pubkey]) -> Result<Chain> {
+    let need = |data: Option<Vec<u8>>, what: &str| data.ok_or_else(|| anyhow!("{what} is missing"));
+    let config: Config = read(&need(l1.account(&program.config).await?, "the config")?)?;
+    let mut singles = er
+        .multiple_accounts(&[
+            program.checkpoint,
+            program.pool,
+            program.series,
+            program.board,
+        ])
+        .await?
+        .into_iter();
+    let mut next = |what: &str| need(singles.next().flatten(), what);
+    let checkpoint: Checkpoint = read(&next("the checkpoint account")?)?;
+    let pool: Pool = read(&next("the pool")?)?;
+    let table: Box<SeriesTable> = Box::new(read(&next("the series table")?)?);
+    // The board is ephemeral: it may not exist yet, or not any more.
+    let board = match singles.next().flatten() {
+        Some(data) => read::<Board>(&data).ok().map(Box::new),
+        None => None,
+    };
+
+    let addresses: Vec<_> = owners.iter().map(|owner| program.user(owner)).collect();
+    let rollup_keys: Vec<Pubkey> = addresses.iter().flat_map(|a| [a.user, a.ticket]).collect();
+    let mut mainnet_keys: Vec<Pubkey> = addresses
+        .iter()
+        .flat_map(|a| [a.receipt, a.user, a.ticket])
+        .collect();
+    mainnet_keys.push(program.checkpoint);
+    let rollup = accounts(er, &rollup_keys).await?;
+    let mut mainnet = accounts(l1, &mainnet_keys).await?;
+    let committed_checkpoint = mainnet
+        .pop()
+        .flatten()
+        .and_then(|data| read::<Checkpoint>(&data).ok());
+
+    let (mut users, mut committed) = (vec![], vec![]);
+    for (index, _) in owners.iter().enumerate() {
+        let get = |list: &[Option<Vec<u8>>], at: usize| list.get(at).cloned().flatten();
+        let Some(receipt) = get(&mainnet, index * 3).and_then(|d| read::<Receipt>(&d).ok()) else {
+            continue;
+        };
+        let l1_user = get(&mainnet, index * 3 + 1).and_then(|d| read::<User>(&d).ok());
+        let l1_ticket = get(&mainnet, index * 3 + 2).and_then(|d| read::<Ticket>(&d).ok());
+        let er_user = get(&rollup, index * 2).and_then(|d| read::<User>(&d).ok());
+        let er_ticket = get(&rollup, index * 2 + 1).and_then(|d| read::<Ticket>(&d).ok());
+        if let (Some(user), Some(ticket)) = (er_user, er_ticket) {
+            users.push(UserState {
+                user,
+                receipt,
+                ticket,
+                committed: l1_user,
+            });
+        }
+        if let (Some(user), Some(ticket)) = (l1_user, l1_ticket) {
+            committed.push(UserState {
+                user,
+                receipt,
+                ticket,
+                committed: Some(user),
+            });
+        }
+    }
+    Ok(Chain {
+        config,
+        checkpoint,
+        pool,
+        table,
+        board,
+        users,
+        committed,
+        committed_checkpoint,
+    })
+}
+
+async fn send(rpc: &Rpc, key: &Keypair, instruction: Instruction) -> Result<String> {
+    let blockhash = rpc.latest_blockhash().await?;
+    let (wire, _) = sign_transaction(key, &[instruction], &blockhash)?;
+    rpc.send_transaction(&wire).await
+}
+
+fn asset_mark(board: &Board, asset: u8) -> AssetMark {
+    let entry = &board.assets[asset as usize];
+    AssetMark {
+        price: entry.slot.value.max(0) as u64,
+        vol_bps: entry.vol_bps,
+        fwd_bps: entry.fwd_bps,
+    }
+}
+
+/// The pool's net asset value in atoms, with the board's mark held inside
+/// its bounds as the program holds it.
+fn nav(pool: &Pool, board: &Board) -> u64 {
+    let most = pool.locked.saturating_add(pool.escrow);
+    let liability = board
+        .liability_mark
+        .clamp(pool.min_liability, most.max(pool.min_liability));
+    (i128::from(pool.cash) + i128::from(most) - i128::from(liability)).max(0) as u64
+}
+
+fn quote_inputs(shared: &Shared, chain: &Chain, product: &Product) -> Option<QuoteInputs> {
+    let data = shared.asset(product.asset);
+    Some(QuoteInputs {
+        sigma: data.vol?.0,
+        drift: data.drift,
+        protocol_fee_bps: chain.config.protocol_fee_bps,
+        utilisation: quoter::utilisation(&chain.pool),
+    })
+}
+
+// ---- market
+
+async fn market_loop(
+    shared: Arc<Shared>,
+    client: Arc<Client>,
+    price_every: Duration,
+    use_funding: bool,
+) {
+    let ids: Vec<&str> = PRODUCTS.iter().map(|p| p.coingecko_id).collect();
+    // On-chain token addresses to cross-check against, when configured.
+    let tokens: Vec<(u8, String)> = PRODUCTS
+        .iter()
+        .filter_map(|p| {
+            Some((
+                p.asset,
+                std::env::var(format!("ONCHAIN_TOKEN_{}", p.symbol)).ok()?,
+            ))
+        })
+        .collect();
+    let mut last_slow = 0u64;
+    loop {
+        match client.simple_price(&ids, "usd").await {
+            Ok(prices) => {
+                let mut market = shared.market.lock().expect("market lock");
+                for product in &PRODUCTS {
+                    market.entry(product.asset).or_default().reference =
+                        prices.get(product.coingecko_id).map(|p| Sourced {
+                            price: p.price,
+                            as_of: p.last_updated_at.unwrap_or(0),
+                        });
+                }
+            }
+            Err(error) => shared.note(format!("market: simple/price: {error:#}")),
+        }
+        if !tokens.is_empty() {
+            let addresses: Vec<&str> = tokens.iter().map(|(_, a)| a.as_str()).collect();
+            match client.onchain_tokens_multi("solana", &addresses).await {
+                Ok(found) => {
+                    let now = now_s();
+                    let mut market = shared.market.lock().expect("market lock");
+                    for (asset, address) in &tokens {
+                        market.entry(*asset).or_default().primary = found
+                            .iter()
+                            .find(|token| &token.address == address)
+                            .and_then(|token| token.price_usd)
+                            .map(|price| Sourced { price, as_of: now });
+                    }
+                }
+                Err(error) => shared.note(format!("market: on-chain prices: {error:#}")),
+            }
+        }
+        if now_s().saturating_sub(last_slow) >= 3_600 {
+            last_slow = now_s();
+            for product in &PRODUCTS {
+                let path = format!("coins/{}/market_chart", product.coingecko_id);
+                let chart = client
+                    .get::<MarketChart>(&path, &[("vs_currency", "usd"), ("days", "30")])
+                    .await;
+                match chart {
+                    Ok(chart) => {
+                        let vol = market::vol_bps(&chart.bars().1);
+                        if vol.is_none() {
+                            shared.note(format!(
+                                "market: {}: no volatility from the chart",
+                                product.symbol
+                            ));
+                        }
+                        shared
+                            .market
+                            .lock()
+                            .expect("market lock")
+                            .entry(product.asset)
+                            .or_default()
+                            .vol = vol;
+                    }
+                    Err(error) => shared.note(format!("market: {path}: {error:#}")),
+                }
+            }
+            if use_funding {
+                match client.get::<Vec<Ticker>>("derivatives", &[]).await {
+                    Ok(tickers) => {
+                        let mut market = shared.market.lock().expect("market lock");
+                        for product in &PRODUCTS {
+                            market.entry(product.asset).or_default().drift =
+                                market::drift_from_tickers(&tickers, product.symbol);
+                        }
+                    }
+                    Err(error) => shared.note(format!("market: derivatives: {error:#}")),
+                }
+            }
+        }
+        tokio::time::sleep(price_every).await;
+    }
+}
+
+// ---- quoter
+
+async fn quoter_pass(
+    shared: &Shared,
+    program: &Program,
+    l1: &Rpc,
+    er: &Rpc,
+    key: &Keypair,
+    owners: &[Pubkey],
+    post_mark: bool,
+) -> Result<()> {
+    let chain = load(program, l1, er, owners).await?;
+    let Some(board) = chain.board.as_deref() else {
+        return Ok(());
+    };
+    let now = now_s() as i64;
+    let reporter = key.pubkey();
+
+    let mut quotes = vec![];
+    for (slot, series) in chain.table.series.iter().enumerate() {
+        if series.state != SERIES_OPEN {
+            continue;
+        }
+        let caps = risk::product(series.asset)
+            .and_then(|product| Some((product, quote_inputs(shared, &chain, product)?)))
+            .map_or([0; 3], |(product, inputs)| {
+                quoter::caps(product, &inputs, series.expiry - now, series.max_cap_bps)
+            });
+        quotes.push((slot as u8, caps));
+    }
+    for batch in quotes.chunks(buffer::board::MAX_QUOTES_PER_POST) {
+        send(er, key, program.post_quotes(&reporter, batch))
+            .await
+            .context("PostQuotes")?;
+    }
+
+    let mut marks = vec![];
+    for state in &chain.users {
+        for (index, position) in state.user.positions.iter().enumerate() {
+            if position.state == POSITION_EMPTY {
+                continue;
+            }
+            let series = &chain.table.series[position.slot as usize];
+            let mark = asset_mark(board, series.asset);
+            marks.push(quoter::position_mark(position, &mark, now));
+            let fresh = board.assets[series.asset as usize]
+                .slot
+                .is_fresh(now, MAX_PRICE_AGE);
+            if let Some(value) =
+                quoter::exit_fill(position, &mark, now, chain.config.exit_spread_bps)
+                    .filter(|_| fresh)
+            {
+                let ix = program.fill_exit(&reporter, &state.user.owner, index as u8, value);
+                match send(er, key, ix).await {
+                    Ok(_) => shared.note(format!(
+                        "quoter: filled an exit of {} at {value}",
+                        b58(&state.user.owner)
+                    )),
+                    Err(error) => shared.note(format!("quoter: FillExit: {error:#}")),
+                }
+            }
+        }
+    }
+    if post_mark {
+        let mark = quoter::pool_mark(&chain.pool, marks);
+        send(er, key, program.post_pool_mark(&reporter, mark))
+            .await
+            .context("PostPoolMark")?;
+    }
+    Ok(())
+}
+
+// ---- keeper
+
+async fn keeper_pass(
+    shared: &Shared,
+    program: &Program,
+    l1: &Rpc,
+    er: &Rpc,
+    key: &Keypair,
+    owners: &[Pubkey],
+    scheduled: &mut HashSet<(u8, u32)>,
+) -> Result<()> {
+    let chain = load(program, l1, er, owners).await?;
+    let now = now_s() as i64;
+    let keeper = key.pubkey();
+    let Some(board) = chain.board.as_deref() else {
+        send(er, key, program.init_board(&keeper))
+            .await
+            .context("InitBoard")?;
+        shared.note("keeper: created the board".into());
+        return Ok(());
+    };
+    let mut actions = keeper::listings(
+        now,
+        &chain.config,
+        &chain.table,
+        &PRODUCTS,
+        nav(&chain.pool, board),
+        |product, left, max_cap| {
+            quote_inputs(shared, &chain, product).map_or([0; 3], |inputs| {
+                quoter::caps(product, &inputs, left, max_cap)
+            })
+        },
+    );
+    actions.extend(keeper::fixings(now, &chain.table, board, |slot, id| {
+        scheduled.contains(&(slot, id))
+    }));
+    actions.extend(keeper::settlements(&chain.table, board, &chain.users));
+    actions.extend(keeper::checkpoint(now, &chain.checkpoint, &chain.users));
+    if let Some(committed) = &chain.committed_checkpoint {
+        actions.extend(keeper::payouts(committed, &chain.committed));
+    }
+    for action in actions {
+        let (rpc, ix) = match &action {
+            Action::List {
+                slot,
+                asset,
+                expiry,
+                buy_until,
+                max_cap_bps,
+                max_notional,
+            } => (
+                er,
+                program.list_series(
+                    &keeper,
+                    *slot,
+                    *asset,
+                    *expiry,
+                    *buy_until,
+                    *max_cap_bps,
+                    *max_notional,
+                ),
+            ),
+            Action::ScheduleSample { slot, series_id } => {
+                (er, program.schedule_sample(&keeper, *slot, *series_id))
+            }
+            Action::Sample { slot } => (er, program.sample(*slot)),
+            Action::Finalize { slot } => (er, program.finalize(*slot)),
+            Action::Settle { owner, index } => (er, program.settle_position(owner, *index)),
+            Action::BeginCheckpoint => (er, program.begin_checkpoint(&keeper)),
+            Action::CheckpointUser { owner } => (er, program.checkpoint_user(owner)),
+            Action::FinishCheckpoint => (er, program.finish_checkpoint(&keeper)),
+            Action::Pay { owner } => (l1, program.pay_withdrawal(owner)),
+        };
+        match send(rpc, key, ix).await {
+            Ok(signature) => {
+                // Sent, not confirmed: the next pass reads what landed. A
+                // crank is asked for once per listing either way.
+                if let Action::ScheduleSample { slot, series_id } = &action {
+                    scheduled.insert((*slot, *series_id));
+                }
+                if !matches!(action, Action::Sample { .. }) {
+                    shared.note(format!("keeper: {action:?} {signature}"));
+                }
+            }
+            Err(error) => {
+                shared.note(format!("keeper: {action:?}: {error:#}"));
+                // A checkpoint is a sequence: stop at the first step that
+                // could not be sent and plan again.
+                break;
+            }
+        }
+    }
+    Ok(())
+}
+
+// ---- hedger
+
+async fn hedger_pass(
+    shared: &Shared,
+    program: &Program,
+    l1: &Rpc,
+    er: &Rpc,
+    owners: &[Pubkey],
+    venue: &mut PaperVenue,
+    ledger: &Ledger,
+) -> Result<()> {
+    let chain = load(program, l1, er, owners).await?;
+    let Some(board) = chain.board.as_deref() else {
+        return Ok(());
+    };
+    let now = now_s() as i64;
+    let mut marks = vec![0.0; MAX_ASSETS];
+    let mut book = vec![];
+    for product in &PRODUCTS {
+        let mark = asset_mark(board, product.asset);
+        let price = mark.price as f64 / 1e6;
+        marks[product.asset as usize] = price;
+        let fresh = board.assets[product.asset as usize]
+            .slot
+            .is_fresh(now, MAX_PRICE_AGE);
+        let positions = chain
+            .users
+            .iter()
+            .flat_map(|state| state.user.positions.iter())
+            .filter(|position| {
+                position.state != POSITION_EMPTY
+                    && chain.table.series[position.slot as usize].asset == product.asset
+            });
+        let target = hedger::target_units(positions, &mark, now);
+        // A perp pays funding on what is held; the market loop's drift is
+        // the estimate of it (zero unless QUOTE_USE_FUNDING=1).
+        venue.accrue_funding(
+            product.asset,
+            shared.asset(product.asset).drift,
+            price,
+            HEDGE_EVERY_S as f64,
+        );
+        // Without a fresh price the hedge stays where it is.
+        let fill = if fresh {
+            hedger::rebalance(venue, &Band::DEFAULT, product.asset, target, price)?
+        } else {
+            None
+        };
+        if let Some(fill) = fill {
+            shared.note(format!(
+                "hedger: {} {:+.4} at {:.4} (paper)",
+                product.symbol, fill.units, fill.price
+            ));
+        }
+        book.push(json!({ "asset": product.symbol, "target": target, "held": venue.position(product.asset), "priceFresh": fresh }));
+    }
+    let equity = venue.equity(&marks);
+    *shared.hedge.lock().expect("hedge lock") = json!({
+        "venue": "paper",
+        "book": book,
+        "equityUsd": equity,
+        "trades": venue.trades,
+        "tradedUsd": venue.traded_usd,
+        "fundingPaidUsd": venue.funding_paid_usd,
+        // What a live venue would donate to the pool now. Paper profit is
+        // not money: nothing is sent.
+        "owedToPoolAtoms": ledger.owed(equity),
+        "donatedAtoms": ledger.donated,
+    });
+    Ok(())
+}
+
+pub async fn run() -> Result<()> {
+    let plan = Plan::from_env()?;
+    let kind = plan.kind;
+    let budget = Arc::new(Budget::from_env(kind)?);
+    let price_every = Duration::from_secs(var_or(
+        "PRICE_POLL_S",
+        if kind == PlanKind::Pro {
+            10
+        } else {
+            plan.default_poll_seconds()
+        },
+    )?);
+    let use_funding = std::env::var("QUOTE_USE_FUNDING").is_ok_and(|v| v == "1");
+    let cross_checked = PRODUCTS
+        .iter()
+        .any(|p| std::env::var(format!("ONCHAIN_TOKEN_{}", p.symbol)).is_ok());
+    let mut polls = vec![
+        Poll::new("simple/price", price_every, 1),
+        Poll::new(
+            "market_chart",
+            Duration::from_secs(3_600),
+            PRODUCTS.len() as u32,
+        ),
+    ];
+    if cross_checked {
+        polls.push(Poll::new("onchain tokens", price_every, 1));
+    }
+    if use_funding {
+        polls.push(Poll::new("derivatives", Duration::from_secs(3_600), 1));
+    }
+    // Refuses to start a polling plan the key's quota cannot carry.
+    budget.plan(&polls)?;
+    let client = Arc::new(Client::new(plan, budget.clone())?);
+
+    let program = Program::new(
+        pubkey(&var("BUFFER_PROGRAM_ID")?)?,
+        pubkey(&var("BUFFER_MINT")?)?,
+        pubkey(&var("MAGICBLOCK_VALIDATOR")?)?,
+    );
+    let (l1_url, er_url) = (var("L1_RPC_URL")?, var("ER_RPC_URL")?);
+    let l1_send = std::env::var("L1_SEND_URL").unwrap_or_else(|_| l1_url.clone());
+    let reporter_json = var("REPORTER_KEYPAIR_JSON")?;
+    let keeper_key = Keypair::from_json(&var("KEEPER_KEYPAIR_JSON")?)?;
+    let shared = Arc::new(Shared::default());
+
+    tokio::spawn(market_loop(
+        shared.clone(),
+        client,
+        price_every,
+        use_funding,
+    ));
+
+    // One feed-kit reporter per asset: it posts every few seconds while the
+    // source is fresh and stops, saying why, when it is not.
+    let mut reporters = vec![];
+    for product in PRODUCTS {
+        let config = ReporterConfig {
+            // REST prices are seconds to a minute old when they arrive.
+            source_max_age_s: var_or("SOURCE_MAX_AGE_S", 120)?,
+            ..ReporterConfig::from_env(1e6, Caps::DEFAULT)?
+        };
+        let offset =
+            core::mem::offset_of!(Board, assets) + product.asset as usize * size_of::<AssetPrice>();
+        let reporter = Arc::new(Reporter::new(
+            &er_url,
+            &er_url,
+            Keypair::from_json(&reporter_json)?,
+            program.board,
+            offset,
+            config,
+        )?);
+        reporters.push((product.symbol, reporter.status()));
+        let key = Keypair::from_json(&reporter_json)?.pubkey();
+        let expect_primary = std::env::var(format!("ONCHAIN_TOKEN_{}", product.symbol)).is_ok();
+        let (for_reading, for_post) = (shared.clone(), shared.clone());
+        tokio::spawn(reporter.run(
+            move || {
+                let data = for_reading.asset(product.asset);
+                async move {
+                    Ok::<Reading, anyhow::Error>(market::reading(
+                        data.primary,
+                        data.reference,
+                        expect_primary,
+                    ))
+                }
+            },
+            move |post| {
+                let data = for_post.asset(product.asset);
+                let vol_bps = data.vol.map_or(0, |(_, bps)| bps);
+                program.post_price(
+                    &key,
+                    product.asset,
+                    post.value,
+                    post.confidence,
+                    post.publish_time,
+                    vol_bps,
+                    market::fwd_bps(data.drift),
+                )
+            },
+        ));
+    }
+
+    let quoter = {
+        let (shared, key) = (shared.clone(), Keypair::from_json(&reporter_json)?);
+        let (l1, er) = (Rpc::new(&l1_url)?, Rpc::new(&er_url)?);
+        async move {
+            let mut pass = 0u64;
+            loop {
+                let found = owners(&l1, &program).await.unwrap_or_default();
+                // The pool mark every sixth pass: 30 s, a quarter of its life.
+                if let Err(error) =
+                    quoter_pass(&shared, &program, &l1, &er, &key, &found, pass % 6 == 0).await
+                {
+                    shared.note(format!("quoter: {error:#}"));
+                }
+                pass += 1;
+                tokio::time::sleep(Duration::from_secs(5)).await;
+            }
+        }
+    };
+    tokio::spawn(quoter);
+
+    let keeper = {
+        let shared = shared.clone();
+        let (l1, l1_sender, er) = (
+            Rpc::new(&l1_url)?,
+            Rpc::new(&l1_send)?.with_fallback(&l1_url),
+            Rpc::new(&er_url)?,
+        );
+        async move {
+            let mut scheduled = HashSet::new();
+            loop {
+                match owners(&l1, &program).await {
+                    Ok(found) => {
+                        if let Err(error) = keeper_pass(
+                            &shared,
+                            &program,
+                            &l1_sender,
+                            &er,
+                            &keeper_key,
+                            &found,
+                            &mut scheduled,
+                        )
+                        .await
+                        {
+                            shared.note(format!("keeper: {error:#}"));
+                        }
+                    }
+                    Err(error) => shared.note(format!("keeper: listing accounts: {error:#}")),
+                }
+                tokio::time::sleep(Duration::from_secs(10)).await;
+            }
+        }
+    };
+    tokio::spawn(keeper);
+
+    let hedger = {
+        let shared = shared.clone();
+        let (l1, er) = (Rpc::new(&l1_url)?, Rpc::new(&er_url)?);
+        async move {
+            // 5 bps a trade, as the backtest charged.
+            let mut venue = PaperVenue::new(MAX_ASSETS, 0.0005);
+            let ledger = Ledger::default();
+            loop {
+                let found = owners(&l1, &program).await.unwrap_or_default();
+                if let Err(error) =
+                    hedger_pass(&shared, &program, &l1, &er, &found, &mut venue, &ledger).await
+                {
+                    shared.note(format!("hedger: {error:#}"));
+                }
+                tokio::time::sleep(Duration::from_secs(HEDGE_EVERY_S)).await;
+            }
+        }
+    };
+    tokio::spawn(hedger);
+
+    let bind = std::env::var("HTTP_BIND").unwrap_or_else(|_| "127.0.0.1:8787".into());
+    let landed: Vec<_> = reporters.iter().map(|(_, status)| status.clone()).collect();
+    let for_status = shared.clone();
+    let router = status::router(
+        move || {
+            let market: Vec<Value> = PRODUCTS
+                .iter()
+                .map(|product| {
+                    let data = for_status.asset(product.asset);
+                    let offered = [0, 1, 2].map(|tier| product.offered(tier));
+                    json!({
+                        "asset": product.symbol,
+                        "offered": offered,
+                        "price": data.reference.map(|s| s.price),
+                        "priceAsOf": data.reference.map(|s| s.as_of),
+                        "onchainPrice": data.primary.map(|s| s.price),
+                        "volBps": data.vol.map(|(_, bps)| bps),
+                        "fwdBps": market::fwd_bps(data.drift),
+                    })
+                })
+                .collect();
+            let reporters: Vec<Value> = reporters
+                .iter()
+                .map(|(symbol, status)| json!({ "asset": symbol, "status": *status.lock().expect("status lock") }))
+                .collect();
+            json!({
+                "service": "bufferd",
+                "attribution": "Powered by CoinGecko",
+                "coingecko": budget.status(),
+                "market": market,
+                "reporters": reporters,
+                "hedge": *for_status.hedge.lock().expect("hedge lock"),
+                "log": *for_status.log.lock().expect("log lock"),
+            })
+        },
+        // Healthy while any asset's price post landed in the last 30 s.
+        move || {
+            landed
+                .iter()
+                .filter_map(|status| status.lock().expect("status lock").last_landed_at)
+                .max()
+        },
+    );
+    eprintln!("bufferd: status on http://{bind}/status");
+    tokio::select! {
+        served = status::serve(bind.parse().context("HTTP_BIND")?, router) => served,
+        _ = tokio::signal::ctrl_c() => Ok(()),
+    }
+}

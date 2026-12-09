@@ -346,7 +346,9 @@ impl Program {
 
     // ---- the hedger's
 
-    /// Cash of `owner` to the pool for no shares.
+    /// Cash of `owner` to the pool for no shares: how a live hedge venue's
+    /// gains reach the pool. The paper venue never sends it.
+    #[allow(dead_code)]
     pub fn donate(&self, owner: &Pubkey, amount: u64) -> Instruction {
         let u = self.user(owner);
         let mut data = vec![opcode::DONATE];

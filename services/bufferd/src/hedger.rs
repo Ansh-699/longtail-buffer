@@ -239,7 +239,8 @@ impl Ledger {
         (owed >= Self::MIN_DONATION as f64).then_some(owed as u64)
     }
 
-    /// Records a donation that landed.
+    /// Records a donation that landed. Only a live venue donates.
+    #[allow(dead_code)]
     pub fn record(&mut self, atoms: u64) {
         self.donated += atoms;
     }

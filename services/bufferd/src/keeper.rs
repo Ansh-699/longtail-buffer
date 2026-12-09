@@ -34,7 +34,6 @@ pub const SAMPLE_OVERDUE: i64 = 2 * SAMPLE_SPACING;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Action {
-    InitBoard,
     List {
         slot: u8,
         asset: u8,

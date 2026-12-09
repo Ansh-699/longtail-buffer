@@ -1,8 +1,12 @@
 //! `bufferd`: Buffer's service.
 //!
 //! ```text
+//! bufferd run
 //! bufferd backtest --asset solana [--days 90] [--term 30] [--buffer 10] [--file chart.json]
 //! ```
+//!
+//! `run` starts the reporter, the quoter, the keeper, the hedger and the
+//! status endpoint (see `service.rs`; configuration is in `.env.example`).
 //!
 //! `backtest` reads closes from CoinGecko's `/coins/{id}/market_chart`
 //! (hourly for up to 90 days, daily beyond) or from a file of the same
@@ -12,8 +16,10 @@ mod backtest;
 mod chain;
 mod hedger;
 mod keeper;
+mod market;
 mod quoter;
 mod risk;
+mod service;
 
 use anyhow::{anyhow, bail, Context, Result};
 use feed_kit::plan::Plan;
@@ -86,7 +92,8 @@ async fn run_backtest(args: &[String]) -> Result<()> {
 async fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
+        Some("run") => service::run().await,
         Some("backtest") => run_backtest(&args[1..]).await,
-        _ => bail!("usage: bufferd backtest --asset <coingecko id> [--days 90] [--term 30] [--buffer 10] [--file chart.json]"),
+        _ => bail!("usage: bufferd run | bufferd backtest --asset <coingecko id> [--days 90] [--term 30] [--buffer 10] [--file chart.json]"),
     }
 }
