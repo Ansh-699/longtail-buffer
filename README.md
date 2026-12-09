@@ -119,6 +119,7 @@ docs/                architecture, cost, runbook
 
 * This is a structured product sold to retail, which is regulated in most places. It is a devnet preview and not an offer.
 * The program is unaudited.
-* The reporter is trusted inside on-chain bounds, and REST prices can be a minute behind the market: someone who sees the market move first can buy at a stale strike. A WebSocket feed and a second settlement source are the fix, and neither is built.
+* The reporter is trusted inside on-chain bounds, and the bounds are wide. An exit may be filled up to the payoff at the current price plus half the position's lock, and the pool's share price may be marked anywhere between the least and the most the pool can owe. A reporter key in the wrong hands, working with a buyer or a provider, could take half a lock per position, again and again, until someone pauses trading. The program cannot price an option on chain to tighten this; it needs an operational answer (a key in a TEE or a threshold signer, a rate limit on fills) before real money.
+* REST prices can be a minute behind the market: someone who sees the market move first can buy at a stale strike. A WebSocket feed and a second settlement source are the fix, and neither is built.
 * The pool only works hedged, and the hedge here is a paper venue. Even hedged, the backtested edge is about 0.3% per position against single-position losses of 9% to 32% on gap days.
 * A rollup reset between the commits of one checkpoint is not handled (see the architecture document).
