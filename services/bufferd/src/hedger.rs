@@ -98,7 +98,7 @@ impl Band {
     /// position behind.
     pub fn trade(&self, held: f64, target: f64, price_usd: f64) -> Option<f64> {
         let gap = target - held;
-        if gap == 0.0 || !(price_usd > 0.0) {
+        if gap == 0.0 || price_usd.is_nan() || price_usd <= 0.0 {
             return None;
         }
         if target == 0.0 {

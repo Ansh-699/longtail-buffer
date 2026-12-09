@@ -699,8 +699,16 @@ pub async fn run() -> Result<()> {
             loop {
                 let found = owners(&l1, &program).await.unwrap_or_default();
                 // The pool mark every sixth pass: 30 s, a quarter of its life.
-                if let Err(error) =
-                    quoter_pass(&shared, &program, &l1, &er, &key, &found, pass % 6 == 0).await
+                if let Err(error) = quoter_pass(
+                    &shared,
+                    &program,
+                    &l1,
+                    &er,
+                    &key,
+                    &found,
+                    pass.is_multiple_of(6),
+                )
+                .await
                 {
                     shared.note(format!("quoter: {error:#}"));
                 }
