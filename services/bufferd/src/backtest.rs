@@ -7,7 +7,8 @@
 //! protocol fee`. That is a short call spread and a long put, so on its own
 //! it loses in a rising market. The hedged result adds a daily rebalanced
 //! holding of the asset worth the position's Black-76 delta, less a cost on
-//! every unit traded. Funding paid on a perp hedge is not modelled.
+//! every unit traded. `--hedge-hours` rebalances more often when the bars
+//! allow it. Funding paid on a perp hedge is not modelled.
 
 use anyhow::{anyhow, bail, Result};
 use pricing::{cap, mark, vol};
@@ -24,6 +25,8 @@ pub struct Params {
     pub utilisation: f64,
     /// Cost of trading the hedge, as a share of the value traded.
     pub hedge_cost: f64,
+    /// Bars between hedge rebalances; 0 = once a day.
+    pub hedge_every_bars: usize,
 }
 
 impl Default for Params {
@@ -35,6 +38,7 @@ impl Default for Params {
             max_cap_bps: 5_000,
             utilisation: 0.0,
             hedge_cost: 0.0005,
+            hedge_every_bars: 0,
         }
     }
 }
@@ -213,7 +217,11 @@ pub fn simulate(times: &[i64], closes: &[f64], params: &Params) -> Result<Report
             let delta = mark::delta(q_now, params.buffer, cap, sigma, 0.0, left);
             hedge -= (delta - held).abs() * q_now * params.hedge_cost;
             held = delta;
-            let next = (bar + per_day).min(expiry);
+            let step = match params.hedge_every_bars {
+                0 => per_day,
+                bars => bars,
+            };
+            let next = (bar + step).min(expiry);
             hedge += held * (closes[next] - closes[bar]) / open;
             bar = next;
         }
@@ -370,6 +378,54 @@ mod tests {
             let paid = a.pool_hedged - b.pool_hedged;
             assert!(paid > 0.0 && paid < 0.03, "{paid}");
         }
+    }
+
+    #[test]
+    fn the_hedge_can_be_rebalanced_more_often_than_daily() {
+        // A market that zigzags 1% every hour and ends where it began.
+        let (times, closes) = path(24 * 60, 0.01, usize::MAX, 1.0);
+        let daily = simulate(&times, &closes, &params()).unwrap();
+        let every_day = Params {
+            hedge_every_bars: 24,
+            ..params()
+        };
+        assert_eq!(
+            simulate(&times, &closes, &every_day).unwrap().outcomes,
+            daily.outcomes
+        );
+        // Rebalanced every hour the hedge holds through each move instead
+        // of only seeing every 24th close: its result differs, and the
+        // payoff side does not.
+        let hourly = Params {
+            hedge_every_bars: 1,
+            ..params()
+        };
+        let often = simulate(&times, &closes, &hourly).unwrap();
+        assert_eq!(often.outcomes.len(), daily.outcomes.len());
+        for (a, b) in often.outcomes.iter().zip(&daily.outcomes) {
+            assert_eq!(a.pool_unhedged, b.pool_unhedged);
+            assert_ne!(a.pool_hedged, b.pool_hedged);
+        }
+        // With a cost on every trade, trading every hour costs more.
+        let costly = |bars| Params {
+            hedge_every_bars: bars,
+            hedge_cost: 0.001,
+            ..params()
+        };
+        let free = |bars| Params {
+            hedge_every_bars: bars,
+            ..params()
+        };
+        let paid = |bars| {
+            simulate(&times, &closes, &free(bars)).unwrap().total().1
+                - simulate(&times, &closes, &costly(bars)).unwrap().total().1
+        };
+        assert!(
+            paid(1) > paid(24) && paid(24) > 0.0,
+            "{} {}",
+            paid(1),
+            paid(24)
+        );
     }
 
     #[test]

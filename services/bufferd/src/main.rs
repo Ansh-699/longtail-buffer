@@ -2,7 +2,7 @@
 //!
 //! ```text
 //! bufferd run
-//! bufferd backtest --asset solana [--days 90] [--term 30] [--buffer 10] [--file chart.json]
+//! bufferd backtest --asset solana [--days 90] [--term 30] [--buffer 10] [--hedge-hours 1] [--file chart.json]
 //! ```
 //!
 //! `run` starts the reporter, the quoter, the keeper, the hedger and the
@@ -75,6 +75,7 @@ async fn run_backtest(args: &[String]) -> Result<()> {
         buffer: number::<f64>(args, "--buffer", 10.0)? / 100.0,
         ..backtest::Params::default()
     };
+    let hedge_hours: usize = number(args, "--hedge-hours", 0)?;
     let chart: backtest::MarketChart = match option(args, "--file") {
         Some(path) => serde_json::from_str(
             &std::fs::read_to_string(&path).with_context(|| format!("reading {path}"))?,
@@ -82,6 +83,12 @@ async fn run_backtest(args: &[String]) -> Result<()> {
         None => fetch_chart(&asset, days).await?,
     };
     let (times, closes) = chart.bars();
+    // Hours become bars of the series: one for hourly closes, none (so
+    // daily) when the bars are days.
+    let params = backtest::Params {
+        hedge_every_bars: hedge_hours * backtest::bars_per_day(&times)? / 24,
+        ..params
+    };
     let report = backtest::simulate(&times, &closes, &params)?;
     report.print(&asset, &params);
     println!("Powered by CoinGecko");
@@ -94,6 +101,6 @@ async fn main() -> Result<()> {
     match args.first().map(String::as_str) {
         Some("run") => service::run().await,
         Some("backtest") => run_backtest(&args[1..]).await,
-        _ => bail!("usage: bufferd run | bufferd backtest --asset <coingecko id> [--days 90] [--term 30] [--buffer 10] [--file chart.json]"),
+        _ => bail!("usage: bufferd run | bufferd backtest --asset <coingecko id> [--days 90] [--term 30] [--buffer 10] [--hedge-hours 1] [--file chart.json]"),
     }
 }

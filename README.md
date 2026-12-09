@@ -17,7 +17,7 @@ Built for the Consumer track of the CoinGecko Long Tail hackathon on one stack: 
 | The money invariants hold over random histories | `runtime_property.rs`: three seeded walks of 300 steps over deposits, buys, exits, fixings, fallbacks, pool moves, fees, checkpoints, payouts from mainnet's copies and rollup resets, with a reporter and keeper that also attempt what they must not be able to do. 18 one-line mutations of the program were each caught by it |
 | Rollup mode is well formed | `runtime_rollup.rs`, 13 tests: delegation on create against the real delegation program binary (a July 2026 build from MagicBlock's validator repository) and rollup-kit's mock; the board, commits, the payout action, release and undelegate against rollup-kit's mock Magic program, each recorded call compared with the official crate's serialisation; the sample crank against a recorder in Hydra's place |
 | The TypeScript client matches the program byte for byte | `abi_fixtures.rs` writes one successful instruction of each of the 32 kinds, account bytes, layouts and payoffs from a LiteSVM run; `pnpm test` rebuilds and decodes them. The Rust test fails when the fixture is stale |
-| The service's decisions | `cargo test -p bufferd`: 48 tests of the risk limits, hedger, quoter, keeper, market readings and backtest; its instruction encoders are rebuilt from the same fixtures |
+| The service's decisions | `cargo test -p bufferd`: 49 tests of the risk limits, hedger, quoter, keeper, market readings and backtest; its instruction encoders are rebuilt from the same fixtures |
 | The pricing maths | `cargo test -p pricing`: 21 tests and golden vectors the client's `mark.ts` reproduces |
 | The app compiles and serves | `tsc --noEmit`; `next build` (9 routes); `next start` answered 200 on every page and the API routes refused as designed. 13 vitest tests of the view model and the relayer's checks |
 
@@ -44,7 +44,7 @@ export PATH="$HOME/.local/share/solana/install/active_release/bin:$PATH"
 cargo build-sbf --manifest-path programs/buffer/Cargo.toml --features bpf-entrypoint --sbf-out-dir target/deploy
 cargo test -p buffer --features runtime-tests      # 21 unit + 97 on the built .so
 cargo test -p pricing                              # 21 + 1 golden
-cargo test -p bufferd                              # 48
+cargo test -p bufferd                              # 49
 cargo check -p bufferd
 
 # The client, the app model and the relayer
@@ -62,7 +62,7 @@ node scripts/init.mjs
 node scripts/devnet-e2e.mjs
 
 # The backtest (one keyless CoinGecko call, or a file of the same shape)
-cargo run -p bufferd -- backtest --asset solana --days 90 --term 30 --buffer 10
+cargo run -p bufferd -- backtest --asset solana --days 90 --term 30 --buffer 10 [--hedge-hours 1]
 ```
 
 Configuration is by environment variable; `.env.example` lists the names. Deploying is described by `node scripts/deploy.mjs` and done by a person.
