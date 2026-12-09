@@ -1,0 +1,117 @@
+/** Reads and writes: Solana for custody, the rollup for everything else. */
+import { address, createSolanaRpc, type Address, type Instruction } from "@solana/kit";
+import { buildTransaction, execute, fetchAccounts, tryDecode, type Executed, type SigningWallet } from "rollup-kit-web";
+
+import * as buffer from "@/clients/buffer/src/index.ts";
+import { BUFFER_CONFIG, chain, configured } from "./config.ts";
+
+export const l1 = createSolanaRpc(BUFFER_CONFIG.l1Rpc);
+export const er = createSolanaRpc(BUFFER_CONFIG.erRpc);
+
+let cached: Promise<buffer.BufferProgram> | null = null;
+/** The instruction builders for the configured program. Throws until one is configured. */
+export function program(): Promise<buffer.BufferProgram> {
+  if (!configured()) return Promise.reject(new Error("Buffer is not deployed on this cluster yet."));
+  cached ??= buffer.BufferProgram.at(address(BUFFER_CONFIG.programId), address(BUFFER_CONFIG.mint), address(BUFFER_CONFIG.validator));
+  return cached;
+}
+
+/** What Solana holds for a wallet. */
+export interface Base {
+  /** USDC in the wallet, in atoms. */
+  usdc: bigint;
+  receipt: buffer.Receipt | null;
+  /** Roles, fees and limits; read once and kept. */
+  config: buffer.Config | null;
+}
+
+let configCache: buffer.Config | null = null;
+
+export async function fetchBase(owner: string | null): Promise<Base> {
+  const p = await program();
+  const keys: string[] = [p.pdas.config];
+  if (owner) {
+    const user = await p.user(address(owner));
+    keys.push(user.receipt, await p.token(address(owner)));
+  }
+  const [config, receipt, token] = await fetchAccounts(l1, keys);
+  configCache = tryDecode(config, buffer.decodeConfig) ?? configCache;
+  const data = token?.data;
+  return {
+    // An SPL token account keeps its amount at byte 64.
+    usdc: data && data.length >= 72 ? new DataView(data.buffer, data.byteOffset).getBigUint64(64, true) : 0n,
+    receipt: tryDecode(receipt, buffer.decodeReceipt),
+    config: configCache,
+  };
+}
+
+/** What the rollup holds: the shared accounts and, with an owner, theirs. */
+export interface Rollup {
+  board: buffer.Board | null;
+  table: buffer.SeriesTable | null;
+  pool: buffer.Pool | null;
+  user: buffer.User | null;
+  ticket: buffer.Ticket | null;
+  /** When this was read, unix seconds. */
+  at: number;
+}
+
+export async function fetchRollup(owner: string | null): Promise<Rollup> {
+  const p = await program();
+  const keys: string[] = [p.pdas.board, p.pdas.series, p.pdas.pool];
+  if (owner) {
+    const user = await p.user(address(owner));
+    keys.push(user.user, user.ticket);
+  }
+  const [board, table, pool, user, ticket] = await fetchAccounts(er, keys);
+  return {
+    board: tryDecode(board, buffer.decodeBoard),
+    table: tryDecode(table, buffer.decodeSeriesTable),
+    pool: tryDecode(pool, buffer.decodePool),
+    user: tryDecode(user, buffer.decodeUser),
+    ticket: tryDecode(ticket, buffer.decodeTicket),
+    at: Math.floor(Date.now() / 1000),
+  };
+}
+
+const explain = (failure: unknown) => buffer.explain(failure)?.message ?? null;
+
+/** Sends rollup instructions signed and paid by the wallet. */
+export function sendRollup(wallet: SigningWallet, instructions: readonly Instruction[]): Promise<Executed> {
+  return execute(er, wallet, instructions, { chain: chain(), explain });
+}
+
+const toBase64 = (bytes: Uint8Array) => btoa(Array.from(bytes, (b) => String.fromCharCode(b)).join(""));
+
+let relayerCache: Address | null = null;
+/** The relayer's address: it pays the fee and the rent of mainnet transactions. */
+export async function relayer(): Promise<Address> {
+  if (relayerCache) return relayerCache;
+  const response = await fetch("/api/relay");
+  if (!response.ok) throw new Error("The relayer is not available.");
+  relayerCache = address(((await response.json()) as { relayer: string }).relayer);
+  return relayerCache;
+}
+
+/**
+ * Sends mainnet instructions through the relayer: the wallet signs a
+ * transaction the relayer pays for, and the relayer adds its signature if
+ * the transaction is one it accepts (this program's OpenAccount and
+ * Deposit, for the signed-in user's own wallet).
+ */
+export async function sendRelayed(wallet: SigningWallet, token: string | null, build: (payer: Address) => Promise<Instruction[]>): Promise<Executed> {
+  if (!wallet.address) throw new Error("The wallet is not ready to sign yet.");
+  if (!token) throw new Error("Sign in again to continue.");
+  const payer = await relayer();
+  const started = performance.now();
+  const unsigned = await buildTransaction(l1, payer, await build(payer));
+  const signed = await wallet.signTransaction(unsigned, chain());
+  const response = await fetch("/api/relay", {
+    method: "POST",
+    headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+    body: JSON.stringify({ transaction: toBase64(signed) }),
+  });
+  const body = (await response.json().catch(() => ({}))) as { signature?: string; error?: string };
+  if (!response.ok || !body.signature) throw new Error(body.error ?? `The relayer refused the transaction (HTTP ${response.status}).`);
+  return { signature: body.signature, ms: Math.round(performance.now() - started) };
+}

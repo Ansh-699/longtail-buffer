@@ -1,0 +1,132 @@
+"use client";
+
+import Link from "next/link";
+import { usePathname } from "next/navigation";
+
+import { cashDue } from "@/clients/buffer/src/index.ts";
+import { useAccount } from "@/components/app-providers.tsx";
+import { configured, explorerTx } from "@/features/buffer/config.ts";
+import { usd } from "@/features/buffer/model.ts";
+import type { Base, Rollup } from "@/features/buffer/chain.ts";
+import type { Activity } from "@/features/buffer/use-buffer.ts";
+
+const NAV = [
+  ["/", "Buy"],
+  ["/positions", "Positions"],
+  ["/earn", "Earn"],
+  ["/how", "How it works"],
+  ["/status", "Status"],
+] as const;
+
+/** Cash the viewer can spend in the rollup, or `null` before their account is read. */
+export function cashOf(rollup: Rollup | null, base: Base | null): bigint | null {
+  if (!base?.receipt) return null;
+  if (!rollup?.user || !rollup.ticket) return base.receipt.depositedTotal - base.receipt.paidTotal;
+  return cashDue(rollup.user, base.receipt, rollup.ticket);
+}
+
+export function Shell({ children, cash }: { children: React.ReactNode; cash?: bigint | null }) {
+  const path = usePathname();
+  const account = useAccount();
+  return (
+    <>
+      <header className="top">
+        <Link href="/" className="brand">
+          Buffer
+        </Link>
+        <nav>
+          {NAV.map(([href, label]) => (
+            <Link key={href} href={href} aria-current={(href === "/" ? path === "/" || path.startsWith("/buy") : path.startsWith(href)) ? "page" : undefined}>
+              {label}
+            </Link>
+          ))}
+        </nav>
+        <div className="who">
+          {account.authenticated ? (
+            <>
+              {cash !== null && cash !== undefined && <span className="num">${usd(cash)}</span>}
+              <button className="quiet" onClick={() => void account.logout()} title={account.label ?? undefined}>
+                Sign out
+              </button>
+            </>
+          ) : (
+            <button onClick={account.login} disabled={!account.ready || !process.env.NEXT_PUBLIC_PRIVY_APP_ID}>
+              Sign in
+            </button>
+          )}
+        </div>
+      </header>
+      <main>
+        {!configured() && (
+          <p className="notice" role="status">
+            Buffer is not deployed on this cluster yet, so there is nothing live to show. The pages below describe what it will do.
+          </p>
+        )}
+        {children}
+      </main>
+      <footer>
+        <span>Prices and volatility: Powered by CoinGecko</span>
+        <span>Devnet preview. Not an offer of any financial product.</span>
+      </footer>
+    </>
+  );
+}
+
+export function Card({ title, children, wide }: { title?: string; children: React.ReactNode; wide?: boolean }) {
+  return (
+    <section className={wide ? "card wide" : "card"}>
+      {title && <h2>{title}</h2>}
+      {children}
+    </section>
+  );
+}
+
+/** A row of mutually exclusive choices. */
+export function Choice<T extends string | number>({ label, options, value, onChange }: { label: string; options: readonly { value: T; label: string; disabled?: boolean }[]; value: T; onChange: (value: T) => void }) {
+  return (
+    <div className="choice" role="radiogroup" aria-label={label}>
+      {options.map((option) => (
+        <button key={String(option.value)} role="radio" aria-checked={option.value === value} disabled={option.disabled} onClick={() => onChange(option.value)}>
+          {option.label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+/** What happened to the last few transactions. */
+export function ActivityLog({ log }: { log: readonly Activity[] }) {
+  if (log.length === 0) return null;
+  return (
+    <ul className="activity" aria-live="polite">
+      {log.slice(0, 4).map((entry) => (
+        <li key={entry.id} data-status={entry.status}>
+          <span>
+            {entry.label}
+            {entry.status === "pending" ? "…" : entry.status === "ok" ? ` done${entry.ms ? ` in ${entry.ms} ms` : ""}` : " failed"}
+          </span>
+          {entry.error && <span className="error">{entry.error}</span>}
+          {entry.signature && (
+            <a href={explorerTx(entry.signature, entry.layer === "Rollup")} target="_blank" rel="noreferrer">
+              View
+            </a>
+          )}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+/** A price history as a line: `points` are `[unix ms, price]`. */
+export function Sparkline({ points }: { points: readonly (readonly [number, number])[] }) {
+  if (points.length < 2) return <svg className="spark" viewBox="0 0 100 28" aria-hidden="true" />;
+  const prices = points.map(([, price]) => price);
+  const [low, high] = [Math.min(...prices), Math.max(...prices)];
+  const span = high - low || 1;
+  const path = prices.map((price, i) => `${i === 0 ? "M" : "L"}${((i / (prices.length - 1)) * 100).toFixed(2)},${(26 - ((price - low) / span) * 24).toFixed(2)}`).join(" ");
+  return (
+    <svg className="spark" viewBox="0 0 100 28" preserveAspectRatio="none" role="img" aria-label="Price over the last 30 days">
+      <path d={path} fill="none" stroke="currentColor" strokeWidth="1.2" vectorEffect="non-scaling-stroke" />
+    </svg>
+  );
+}
