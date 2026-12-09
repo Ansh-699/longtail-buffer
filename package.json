@@ -1,0 +1,29 @@
+{
+  "name": "buffer",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Buffer: protected buying, cash-settled in USDC",
+  "license": "Apache-2.0",
+  "type": "module",
+  "packageManager": "pnpm@10.34.9",
+  "engines": {
+    "node": ">=24.10.0"
+  },
+  "scripts": {
+    "build:program": "cargo build-sbf --manifest-path programs/buffer/Cargo.toml --features bpf-entrypoint --sbf-out-dir target/deploy",
+    "test:program": "pnpm run build:program && cargo test -p buffer --features runtime-tests",
+    "generate:fixtures": "pnpm run build:program && GENERATE_FIXTURES=1 cargo test -p buffer --features runtime-tests --test abi_fixtures && GENERATE_FIXTURES=1 cargo test -p pricing --test golden",
+    "check:fixtures": "pnpm run build:program && cargo test -p buffer --features runtime-tests --test abi_fixtures && cargo test -p pricing --test golden",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@solana/kit": "5.5.1",
+    "rollup-kit-web": "file:../rollup-kit"
+  },
+  "devDependencies": {
+    "@types/node": "24.10.1",
+    "typescript": "5.8.3",
+    "vitest": "5.0.1"
+  }
+}
