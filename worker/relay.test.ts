@@ -106,6 +106,8 @@ describe("what the relayer pays for", () => {
     expect(await reason(await wire(relayer.address, [zero], [owner]))).toMatch(/Nothing to deposit/);
     const longer = { ...deposit, data: new Uint8Array([...(deposit.data ?? []), 7]) };
     expect(await reason(await wire(relayer.address, [longer], [owner]))).toMatch(/Malformed/);
+    const padded = { ...open, data: new Uint8Array([...(open.data ?? []), 9]) };
+    expect(await reason(await wire(relayer.address, [padded], [owner]))).toMatch(/not the instruction/);
     // A third signer.
     const witnessed = { ...deposit, accounts: [...(deposit.accounts ?? []), ws(stranger.address)] };
     expect(await reason(await wire(relayer.address, [witnessed], [owner, stranger]))).toMatch(/Only the relayer and your own wallet/);
