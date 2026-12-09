@@ -25,7 +25,7 @@ Not verified, because it needs devnet, a key or a browser:
 
 * Everything a real rollup does: that delegations are picked up, commits land, the payout action runs, the ephemeral board exists and what it costs, the Hydra crank firing. The mocks only record what was sent.
 * `bufferd run` against a cluster. `service.rs` compiles and is glue around tested functions; it has never read an account or sent a transaction.
-* CoinGecko on a paid plan: the on-chain token endpoints and `/derivatives` (the funding rate is assumed to be per 8 hours). The backtest has only run on synthetic closes here; the M0 numbers in `risk.rs` come from the main session's run on real data.
+* CoinGecko on a paid plan: the on-chain token endpoints and `/derivatives` (the funding rate is assumed to be per 8 hours). `bufferd backtest` ran once against the keyless API (90 days of hourly SOL prices, 9 Dec 2026: 21 positions, 10 of 31 days not quotable, median cap 2.4% at 60% volatility), which shows the command works and nothing more: the window is far too short. The M0 numbers in `risk.rs` come from the main session's run on six years of daily data.
 * Privy: the login, the embedded wallet signing without a prompt, the relayer's token check (written from the documented token format) and its lookup of the user's wallet.
 * The app in a browser, the vinext build for Workers (not installed), and both scripts with `--send`.
 * A deployable program id: the program builds with a placeholder address nobody holds a key for.
