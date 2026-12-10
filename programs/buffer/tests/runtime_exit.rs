@@ -338,3 +338,37 @@ fn one_of_several_positions_exits_and_the_rest_stay() {
     world.buy(&alice, 0, B10, N, 0).unwrap();
     assert_eq!(world.account(&key).positions[1].notional, N);
 }
+
+#[test]
+fn a_reporter_that_walks_the_price_takes_the_whole_lock_within_a_minute() {
+    // What the ramp does not bound: the reporter also posts the price the
+    // payoff is taken at. One post a second, each 0.6% up (the most
+    // rollup-kit's move cap allows), reaches the 11.2% cap in 18 seconds,
+    // and the exit of a buyer working with it then pays everything held.
+    let (mut world, alice, _expiry) = setup();
+    let key = alice.pubkey();
+    let position = world.account(&key).positions[0];
+    let bought = position.expiry - i64::from(position.life);
+    world.request_exit(&alice, 0, 1).unwrap();
+    let target = PX + PX * 1_120 / 10_000;
+    let mut posts = 0;
+    loop {
+        let last = world.prices[SOL as usize];
+        let next = (last + last * 60 / 10_000).min(target);
+        world.tick(1);
+        world.post_now(SOL, next).unwrap();
+        posts += 1;
+        if next == target {
+            break;
+        }
+    }
+    assert_eq!(posts, 18);
+    let age = world.env.now - bought;
+    assert!(age < 60, "{age}");
+    // The ramp's allowance at that age is a few atoms; the fill takes the
+    // whole lock, 11.2% of the notional.
+    assert!((LOCK / 2) * age as u64 / EXIT_RAMP as u64 <= 1_000);
+    world.fill_exit(&key, 0, N + LOCK).expect("the whole lock");
+    assert_eq!(world.cash(&key), (900 * USDC + N + LOCK) as i64);
+    assert_eq!(world.pool_state().cash, (POOL - FEE) as i64 - LOCK as i64);
+}

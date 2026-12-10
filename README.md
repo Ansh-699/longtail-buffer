@@ -33,7 +33,7 @@ cp .env.example .env    # names only; fill what you use. Nothing below needs a v
 
 # The program and its tests
 cargo build-sbf --manifest-path programs/buffer/Cargo.toml --features bpf-entrypoint --sbf-out-dir target/deploy
-REQUIRE_REAL_DLP=1 cargo test -p buffer --features runtime-tests   # 22 unit + 100 on the built .so
+REQUIRE_REAL_DLP=1 cargo test -p buffer --features runtime-tests   # 22 unit + 101 on the built .so
 cargo test -p pricing -p bufferd                                   # 23 + 57 (4 more need a key, below)
 
 # The client, the app and its checks
@@ -63,7 +63,7 @@ cargo run -p bufferd -- backtest --asset solana --days max --from 2021-01-01 --b
 | Claim | How it was checked (10 Dec 2026) |
 | --- | --- |
 | The program builds for SBF (125 KB) | `cargo build-sbf`, cargo-build-sbf 4.5.0, platform-tools v1.57 (Equinox pins 4.1.0 and v1.54; not tried) |
-| Every instruction runs with its refusals, in local mode | `REQUIRE_REAL_DLP=1 cargo test -p buffer --features runtime-tests`: 122 passed, 100 of them LiteSVM tests on the built `.so` across custody, buy and settle, exit, pool and checkpoint, plus 22 unit tests |
+| Every instruction runs with its refusals, in local mode | `REQUIRE_REAL_DLP=1 cargo test -p buffer --features runtime-tests`: 123 passed, 101 of them LiteSVM tests on the built `.so` across custody, buy and settle, exit, pool and checkpoint, plus 22 unit tests |
 | Delegation on create works against MagicBlock's real delegation program | 3 of the 13 rollup-mode tests load `DELeGG...so` from the installed `@magicblock-labs/ephemeral-validator` 2.0.3 package; with `REQUIRE_REAL_DLP=1` a missing binary fails the run instead of skipping. The other rollup-mode tests (commits, the payout action, release, the ephemeral board, the sample crank) run against rollup-kit's mock Magic program and a recorder in Hydra's place, each recorded call compared with the official crate's serialisation |
 | The money invariants hold over random histories | `runtime_property.rs`: eleven seeded walks of 300 steps over deposits, buys, exits, fixings, fallbacks, pool moves, fees, checkpoints, payouts from mainnet's copies and rollup resets, with a reporter and keeper that also attempt what they must not be able to do |
 | An early exit pays no more than the payoff at purchase, up to half a lock after 15 days | `position.rs` unit tests and `runtime_exit.rs` (a fill above the ramp right after buying is refused; halfway through the ramp a quarter of the lock is the most). Three one-line mutations of the ramp (always half a lock, no recorded life, no upper clamp) were each caught |
@@ -145,7 +145,7 @@ docs/                architecture, backtest, cost, runbook, screenshots/
 
 * This is a structured product sold to retail, which is regulated in most places. It is a devnet preview and not an offer.
 * The program is unaudited.
-* The reporter is trusted inside on-chain bounds. An exit may be filled above the payoff at the current price by a time-value allowance that is nothing at purchase and half the position's lock after 15 days, and the pool's share price may be marked anywhere between the least and the most the pool can owe. A reporter key in the wrong hands, working with a buyer, can take up to half a lock per position per 15 days; working with a provider, it can misprice deposits and redemptions inside the mark range. The program cannot check either more tightly without a volatility it would have to trust the same reporter for; the answer is operational (a key in a TEE or a threshold signer, monitoring the posted mark against an independent one, the guardian's pause).
+* The reporter is trusted inside on-chain bounds. An exit may be filled above the payoff at the current price by a time-value allowance that is nothing at purchase and half the position's lock after 15 days, and the pool's share price may be marked anywhere between the least and the most the pool can owe. A reporter key in the wrong hands also posts the prices: inside the move cap (0.5% plus 0.1% a second) it can raise a price by a position's cap in under a minute and fill a colluding buyer's exit at the whole lock, or hold the raised price through a fixing so every position settles at its cap. So it can cost the pool up to everything locked, at most 80% of its capital with the default limit; working with a provider, it can misprice deposits and redemptions inside the mark range. The program cannot check either more tightly without a second price source or a volatility it would have to trust the same reporter for; the answer is operational (a key in a TEE or a threshold signer, monitoring the posted mark against an independent one, the guardian's pause).
 * REST prices can be a minute behind the market: someone who sees the market move first can buy at a stale strike. A WebSocket feed and a second settlement source are the fix, and neither is built.
 * The pool only works hedged, and the hedge here is a paper venue behind a trait. Even hedged, the backtested result at the default edge is +0.96% of notional a position on SOL 10% and +0.52% on bitcoin 5% before funding on the hedge (+0.60% and +0.09% under a 10% funding stress), against single positions that lost 8% to 16% on gap days.
 * A rollup reset between the commits of one checkpoint is not handled (see the architecture document).
