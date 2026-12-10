@@ -49,7 +49,7 @@ export default function How() {
           <p>4. The pool sets aside your largest possible gain at that moment. It cannot owe you more than it holds for you.</p>
           <p>5. You can ask to exit early. The pool fills at its estimate of the position&apos;s value if that meets your minimum.</p>
           <p>6. At 16:00 UTC on the last day the price is averaged over the final 30 minutes and the position settles into cash by itself.</p>
-          <p>7. Withdraw to your wallet. Money you deposited is paid at once; gains are paid after the next checkpoint, at most an hour later.</p>
+          <p>7. Withdraw to your wallet. Money you deposited is paid at once; gains, and a second withdrawal before the next checkpoint, are paid after that checkpoint, at most an hour later.</p>
         </div>
       </Card>
       <Card title="What can go wrong" wide>

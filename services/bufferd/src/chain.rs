@@ -247,7 +247,7 @@ impl Program {
             r(self.config),
             w(u.user),
             r(u.receipt),
-            r(u.ticket),
+            w(u.ticket),
         ];
         accounts.extend(self.commit_tail());
         self.ix(vec![opcode::CHECKPOINT_USER], accounts)

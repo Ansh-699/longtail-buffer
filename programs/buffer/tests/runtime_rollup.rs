@@ -516,6 +516,65 @@ fn a_dropped_payout_action_is_recovered_by_anyone() {
     assert_eq!(world.wallet_tokens(&a), 250 * USDC);
 }
 
+/// The checkpoint account pays for every commit in the rollup, out of the
+/// lamports the keeper tops it up with from mainnet. So a user asking for
+/// one atom at a time must not make it pay for a commit (and a payout
+/// action) each time: that drains the fee payer, then the keeper. A user's
+/// first request of a checkpoint period commits; later ones that period
+/// wait for the next checkpoint, which commits the ticket with the user's
+/// record, and then anyone's `PayWithdrawal` pays them.
+#[test]
+fn a_user_has_the_checkpoint_account_pay_for_one_withdrawal_commit_a_period() {
+    let Some((mut world, lp, alice)) = in_rollup(Dlp::Mock) else {
+        return;
+    };
+    let (a, l) = (alice.pubkey(), lp.pubkey());
+    let commits = |world: &mut World, requests: u64| -> usize {
+        (0..requests)
+            .map(|_| magic_calls(&world.request_withdrawal(&alice, 1).unwrap()).len())
+            .sum()
+    };
+    let paid_for = commits(&mut world, 20);
+    assert_eq!(
+        paid_for, 1,
+        "20 one-atom requests had the checkpoint account pay for {paid_for} commits"
+    );
+    assert_eq!(world.ticket_of(&a).requested_total, 20);
+    assert_eq!(world.cash(&a), (DEPOSITED - 20) as i64);
+    assert_ne!(
+        world.account(&a).flags & USER_DIRTY,
+        0,
+        "the checkpoint carries them"
+    );
+
+    // The checkpoint commits alice's record and her ticket with it.
+    world.begin().unwrap();
+    let calls = magic_calls(&world.checkpoint_user(&a).unwrap());
+    let committed: Vec<_> = calls.iter().map(|call| call.committed()).collect();
+    assert_eq!(committed, [vec![user(&a)], vec![ticket(&a)]]);
+    calls.iter().for_each(assert_commit_accounts);
+    if world.account(&l).flags & USER_DIRTY != 0 {
+        world.checkpoint_user(&l).unwrap();
+    }
+    world.finish().unwrap();
+
+    // On mainnet anyone pays all twenty atoms, once.
+    world
+        .env
+        .leave_rollup(&[user(&a), ticket(&a), checkpoint()]);
+    let stranger = world.env.funded(Keypair::new());
+    let pay = world.pay_ix(&a, world.ata(&a));
+    world.env.send(pay.clone(), &[&stranger]).unwrap();
+    world.env.send(pay, &[&stranger]).unwrap();
+    assert_eq!(world.wallet_tokens(&a), 20);
+    world
+        .env
+        .enter_rollup(&[user(&a), ticket(&a), checkpoint()]);
+
+    // A new period: the first request commits again, and only it.
+    assert_eq!(commits(&mut world, 5), 1);
+}
+
 #[test]
 fn a_wrong_commit_tail_is_refused() {
     let Some((mut world, _lp, alice)) = in_rollup(Dlp::Mock) else {

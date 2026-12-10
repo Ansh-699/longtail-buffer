@@ -208,6 +208,10 @@ impl Position {
 /// Set when cash moved between this account and the pool since its last
 /// checkpoint record, so the next checkpoint must write it.
 pub const USER_DIRTY: u8 = 1;
+/// The ticket holds withdrawals its last commit did not carry (requests
+/// after the first of a checkpoint period): the next checkpoint commits it.
+/// Always set together with `USER_DIRTY`.
+pub const USER_TICKET_AHEAD: u8 = 2;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -239,7 +243,9 @@ pub struct User {
     pub positions: [Position; MAX_POSITIONS],
 }
 
-/// The withdrawals a wallet has asked for. Committed on every request.
+/// The withdrawals a wallet has asked for. Committed, with the payout as
+/// its action, by the first request of each checkpoint period, and by the
+/// next checkpoint when later requests are waiting.
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct Ticket {
@@ -249,7 +255,11 @@ pub struct Ticket {
     pub _pad: [u8; 6],
     pub owner: [u8; 32],
     pub requested_total: u64,
-    pub _reserved: [u8; 24],
+    /// `Checkpoint.complete_id + 1` when a request last had the checkpoint
+    /// account pay for this ticket's commit; 0 = never. One such commit
+    /// per checkpoint period.
+    pub paid_period: u64,
+    pub _reserved: [u8; 16],
 }
 
 /// The global checkpoint. Also the program's fee payer in the rollup: it

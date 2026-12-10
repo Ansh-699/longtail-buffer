@@ -18,8 +18,10 @@
 //! 5. a series that fell back paid every position its notional exactly.
 //!
 //! Payouts read mainnet's copies: each user's bytes from its last
-//! checkpoint record and the checkpoint from the last finish. A reset
-//! writes those copies back, with or without the board.
+//! checkpoint record, each ticket's from its last commit (a user's first
+//! withdrawal request of a checkpoint period, or the checkpoint after later
+//! ones), and the checkpoint from the last finish. A reset writes those
+//! copies back, with or without the board.
 
 mod common;
 use buffer::{custody::payable, position::exit_ceiling};
@@ -73,6 +75,9 @@ struct Done {
     fallbacks: u32,
     redeems: u32,
     requests: u32,
+    /// Requests after the first of a checkpoint period: no commit of their
+    /// own, carried by the next checkpoint.
+    deferred: u32,
     payouts: u32,
     checkpoints: u32,
     resets: u32,
@@ -100,6 +105,8 @@ struct Walk {
     owners: Vec<Keypair>,
     /// Mainnet's bytes of each user account: its last checkpoint record.
     l1_users: Vec<Vec<u8>>,
+    /// Mainnet's bytes of each ticket: as of its last commit.
+    l1_tickets: Vec<Vec<u8>>,
     /// Mainnet's bytes of the pool, the series table and the checkpoint: as
     /// of the last finish.
     l1_shared: [Vec<u8>; 3],
@@ -127,12 +134,17 @@ impl Walk {
             .iter()
             .map(|o| world.env.data(&user(&o.pubkey())))
             .collect();
+        let l1_tickets = owners
+            .iter()
+            .map(|o| world.env.data(&ticket(&o.pubkey())))
+            .collect();
         let l1_shared = [pool(), series(), checkpoint()].map(|a| world.env.data(&a));
         let mut walk = Self {
             world,
             rng: Rng(seed),
             owners,
             l1_users,
+            l1_tickets,
             l1_shared,
             caps: [[0; 3]; 3],
             minted: 16_000 * USDC,
@@ -632,7 +644,7 @@ impl Walk {
         };
         let requested = self.world.ticket_of(&key).requested_total;
         let fees = self.world.pool_state().fees_owed;
-        let sent = self.world.request_withdrawal(&owner, amount);
+        let sent = self.withdraw(who, amount);
         if i128::from(amount) > room {
             return assert_err(sent, Error::InsufficientCash);
         }
@@ -649,14 +661,44 @@ impl Walk {
         );
     }
 
+    /// `RequestWithdrawal`, keeping mainnet's copy of the ticket. The
+    /// checkpoint account pays for one withdrawal commit per user and
+    /// checkpoint period; later requests wait for the next checkpoint.
+    fn withdraw(&mut self, who: usize, amount: u64) -> Sent {
+        let owner = self.owners[who].insecure_clone();
+        let key = owner.pubkey();
+        let period = self.world.checkpoint_state().complete_id + 1;
+        let commits = self.world.ticket_of(&key).paid_period != period;
+        let sent = self.world.request_withdrawal(&owner, amount);
+        if sent.is_ok() {
+            if commits {
+                self.l1_tickets[who] = self.world.env.data(&ticket(&key));
+            } else {
+                self.done.deferred += 1;
+                assert_eq!(
+                    self.world.account(&key).flags & (USER_DIRTY | USER_TICKET_AHEAD),
+                    USER_DIRTY | USER_TICKET_AHEAD,
+                    "a request that waits must be carried by the next checkpoint"
+                );
+            }
+            assert_eq!(self.world.ticket_of(&key).paid_period, period);
+        }
+        sent
+    }
+
     fn checkpoint(&mut self) {
         let before = self.money();
         self.world.begin().expect("BeginCheckpoint");
         for who in 0..self.owners.len() {
             let key = self.key(who);
-            if self.world.account(&key).flags & USER_DIRTY != 0 {
+            let flags = self.world.account(&key).flags;
+            if flags & USER_DIRTY != 0 {
                 self.world.checkpoint_user(&key).expect("CheckpointUser");
                 self.l1_users[who] = self.world.env.data(&user(&key));
+                if flags & USER_TICKET_AHEAD != 0 {
+                    self.l1_tickets[who] = self.world.env.data(&ticket(&key));
+                }
+                assert_eq!(self.world.account(&key).flags & USER_TICKET_AHEAD, 0);
             } else {
                 assert_err(self.world.checkpoint_user(&key), Error::NothingToCheckpoint);
             }
@@ -672,10 +714,13 @@ impl Walk {
     /// `PayWithdrawal` as mainnet runs it: against the committed copies.
     fn pay(&mut self, who: usize) {
         let key = self.key(who);
-        let live = [user(&key), checkpoint()].map(|a| (a, self.world.env.data(&a)));
+        let live = [user(&key), ticket(&key), checkpoint()].map(|a| (a, self.world.env.data(&a)));
         self.world
             .env
             .set_data(user(&key), self.l1_users[who].clone());
+        self.world
+            .env
+            .set_data(ticket(&key), self.l1_tickets[who].clone());
         self.world
             .env
             .set_data(checkpoint(), self.l1_shared[2].clone());
@@ -880,13 +925,17 @@ impl Walk {
     }
 
     /// A rollup reset: every delegated account is back at what mainnet
-    /// holds. Tickets are committed with each request and receipts never
-    /// leave mainnet, so both are already current. Half the time the
-    /// ephemeral board is lost too.
+    /// holds, so withdrawals waiting for a checkpoint are undone. Receipts
+    /// never leave mainnet. Half the time the ephemeral board is lost too.
     fn reset(&mut self) {
         for who in 0..self.owners.len() {
-            let address = user(&self.key(who));
-            self.world.env.set_data(address, self.l1_users[who].clone());
+            let key = self.key(who);
+            self.world
+                .env
+                .set_data(user(&key), self.l1_users[who].clone());
+            self.world
+                .env
+                .set_data(ticket(&key), self.l1_tickets[who].clone());
         }
         for (address, data) in [pool(), series(), checkpoint()]
             .into_iter()
@@ -949,7 +998,9 @@ impl Walk {
             shares += account.lp_shares;
             dirty += u64::from(account.flags & USER_DIRTY != 0);
             let record = read::<User>(&self.l1_users[who]);
-            payable_now += u128::from(payable(&record, &ticket, &receipt));
+            let committed = read::<Ticket>(&self.l1_tickets[who]);
+            assert!(committed.requested_total <= ticket.requested_total);
+            payable_now += u128::from(payable(&record, &committed, &receipt));
         }
         // 1. The pool's totals are the sums over open positions.
         assert_eq!(
@@ -1024,9 +1075,7 @@ impl Walk {
             let owner = self.owners[who].insecure_clone();
             let room = self.cash_due(&owner.pubkey()) - i128::from(WITHDRAW_FEE);
             if room > 0 {
-                self.world
-                    .request_withdrawal(&owner, room as u64)
-                    .expect("RequestWithdrawal");
+                self.withdraw(who, room as u64).expect("RequestWithdrawal");
             }
         }
         self.checkpoint();
@@ -1096,6 +1145,7 @@ fn money_is_conserved_over_seeded_walks() {
         assert!(done.refused_posts >= 30, "{done:?}");
         assert!(done.checkpoints >= 10 && done.resets >= 3, "{done:?}");
         assert!(done.requests >= 5 && done.payouts >= 3, "{done:?}");
+        assert!(done.deferred >= 1, "{done:?}");
         let counts = [
             done.fills,
             done.fallbacks,

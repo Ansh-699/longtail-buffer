@@ -671,6 +671,7 @@ fn build() -> String {
         obj(&[
             ("owner", key(&t.owner)),
             ("requestedTotal", q(t.requested_total)),
+            ("paidPeriod", q(t.paid_period)),
         ])
     }));
     world
@@ -760,6 +761,7 @@ fn build() -> String {
         ("SERIES_SETTLED", SERIES_SETTLED.to_string()),
         ("SERIES_FALLBACK", SERIES_FALLBACK.to_string()),
         ("USER_DIRTY", USER_DIRTY.to_string()),
+        ("USER_TICKET_AHEAD", USER_TICKET_AHEAD.to_string()),
     ]
     .map(|(name, value)| format!("    \"{name}\": {value}"));
     let layouts = [
@@ -820,7 +822,8 @@ fn build() -> String {
         }),
         layout!(Ticket {
             owner,
-            requested_total
+            requested_total,
+            paid_period
         }),
         layout!(Checkpoint {
             in_progress,

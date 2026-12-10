@@ -857,7 +857,7 @@ impl World {
             r(config()),
             w(user(owner)),
             r(receipt(owner)),
-            r(ticket(owner)),
+            w(ticket(owner)),
         ];
         accounts.extend(self.commit_tail());
         self.env

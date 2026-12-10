@@ -350,7 +350,7 @@ export class BufferProgram {
   /** By anyone while a checkpoint is open, for an account flagged `USER_DIRTY`. */
   async checkpointUser(a: { owner: Address }): Promise<Instruction> {
     const u = await this.user(a.owner);
-    return this.ix(new Data(OPCODE.CHECKPOINT_USER), [w(this.pdas.checkpoint), r(this.pdas.config), w(u.user), r(u.receipt), r(u.ticket), ...(await this.commit())]);
+    return this.ix(new Data(OPCODE.CHECKPOINT_USER), [w(this.pdas.checkpoint), r(this.pdas.config), w(u.user), r(u.receipt), w(u.ticket), ...(await this.commit())]);
   }
 
   async finishCheckpoint(a: { keeper: Address }): Promise<Instruction> {

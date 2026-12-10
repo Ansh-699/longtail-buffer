@@ -75,9 +75,10 @@ pub fn withdraw_limit(user: &User) -> Result<u64, KitError> {
 }
 
 /// 22 `CheckpointUser` (rollup; anyone, while a checkpoint is open):
-/// `[checkpoint (w), config, user (w), receipt, ticket]`, then in rollup
-/// mode `[magic_context (w), fee_vault (w), magic_program]`. Writes the
-/// account's checkpoint record and commits the account.
+/// `[checkpoint (w), config, user (w), receipt, ticket (w)]`, then in
+/// rollup mode `[magic_context (w), fee_vault (w), magic_program]`. Writes
+/// the account's checkpoint record and commits the account, and the ticket
+/// too when it holds withdrawals no commit carried yet (`USER_TICKET_AHEAD`).
 pub fn checkpoint_user(program_id: &Address, accounts: &[AccountView]) -> ProgramResult {
     let [checkpoint, config, user, receipt, ticket, rest @ ..] = accounts else {
         return Err(ProgramError::NotEnoughAccountKeys);
@@ -92,7 +93,8 @@ pub fn checkpoint_user(program_id: &Address, accounts: &[AccountView]) -> Progra
     if account.flags & USER_DIRTY == 0 {
         return Err(Error::NothingToCheckpoint.into());
     }
-    account.flags &= !USER_DIRTY;
+    let ticket_ahead = account.flags & USER_TICKET_AHEAD != 0;
+    account.flags &= !(USER_DIRTY | USER_TICKET_AHEAD);
     ckpt.dirty_users = ckpt
         .dirty_users
         .checked_sub(1)
@@ -110,7 +112,11 @@ pub fn checkpoint_user(program_id: &Address, accounts: &[AccountView]) -> Progra
         let commit = Commit::parse(rest, checkpoint, &state.validator)?;
         let bump = [ckpt.bump];
         let payer = seeds!(CHECKPOINT_SEED, &bump);
-        commit.commit(user, &Signer::from(&payer))?;
+        let signer = Signer::from(&payer);
+        commit.commit(user, &signer)?;
+        if ticket_ahead {
+            commit.commit(ticket, &signer)?;
+        }
     }
     Ok(())
 }

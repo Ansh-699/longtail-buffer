@@ -78,6 +78,8 @@ export const CONSTANTS = {
   SERIES_SETTLED: 3,
   SERIES_FALLBACK: 4,
   USER_DIRTY: 1,
+  /** The ticket holds withdrawals no commit carried yet: the next checkpoint commits it. */
+  USER_TICKET_AHEAD: 2,
 } as const;
 
 /** MagicBlock's Hydra crank program in the rollup. */

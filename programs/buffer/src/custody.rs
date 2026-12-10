@@ -227,6 +227,13 @@ pub fn spend(user: &mut User, amount: u64) -> Result<(), ProgramError> {
 /// the ticket with a post-commit action that calls `PayWithdrawal` on
 /// mainnet. `owner_token` is only named in that action; mainnet checks it
 /// is the owner's canonical USDC account.
+///
+/// The checkpoint account pays for that commit and its action, so it does
+/// so for one request per user per checkpoint period. Later requests in the
+/// period are debited the same way but wait for the next checkpoint, which
+/// commits the ticket with the account's record; anyone's `PayWithdrawal`
+/// then pays them. The commit tail is still required, so clients send the
+/// same accounts either way.
 pub fn request_withdrawal(
     program_id: &Address,
     accounts: &[AccountView],
@@ -265,6 +272,17 @@ pub fn request_withdrawal(
         .ok_or(KitError::ArithmeticOverflow)?;
     let ticket_state = load_mut::<Ticket, 2>(ticket, &[TICKET_SEED, &key], program_id)?;
     ticket_state.requested_total = account.withdraw_debited_total;
+    let period = ckpt
+        .complete_id
+        .checked_add(1)
+        .ok_or(KitError::ArithmeticOverflow)?;
+    let paid_commit = ticket_state.paid_period != period;
+    if paid_commit {
+        ticket_state.paid_period = period;
+    } else {
+        account.flags |= USER_TICKET_AHEAD;
+        mark_user_dirty(account, ckpt)?;
+    }
     if fee > 0 {
         // The fee moved to the pool's books: both sides go into the next
         // checkpoint together.
@@ -277,6 +295,9 @@ pub fn request_withdrawal(
 
     if state.rollup() {
         let commit = Commit::parse(rest, checkpoint, &state.validator)?;
+        if !paid_commit {
+            return Ok(());
+        }
         let bump = [ckpt.bump];
         let payer = seeds!(CHECKPOINT_SEED, &bump);
         let vault = Address::new_from_array(state.vault);

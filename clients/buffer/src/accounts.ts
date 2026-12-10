@@ -53,7 +53,7 @@ export const LAYOUTS = {
       positions: 128,
     },
   },
-  Ticket: { size: 80, fields: { owner: 16, requested_total: 48 } },
+  Ticket: { size: 80, fields: { owner: 16, requested_total: 48, paid_period: 56 } },
   Checkpoint: {
     size: 80,
     fields: { in_progress: 10, complete_id: 16, pending_id: 24, finished_at: 32, users_written: 40, dirty_users: 48, dirty_remaining: 56 },
@@ -191,7 +191,7 @@ export type User = ReturnType<typeof decodeUser>;
 export function decodeTicket(bytes: Uint8Array) {
   const s = open(bytes, "Ticket");
   const f = LAYOUTS.Ticket.fields;
-  return { owner: s.key(f.owner), requestedTotal: s.u64(f.requested_total) };
+  return { owner: s.key(f.owner), requestedTotal: s.u64(f.requested_total), paidPeriod: s.u64(f.paid_period) };
 }
 export type Ticket = ReturnType<typeof decodeTicket>;
 
