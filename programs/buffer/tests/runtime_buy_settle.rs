@@ -811,6 +811,64 @@ fn samples_are_taken_in_the_window_ten_seconds_apart_at_a_fresh_price() {
     assert_err(world.quote(0, CAPS), Error::SeriesClosed);
 }
 
+/// The crank's form of `Sample` (`SAMPLE_QUIET` after the slot): Hydra
+/// retries a failed run at once and parks the crank after 10 failures in a
+/// row, which on a local rollup ended a crank before its window opened. In
+/// this form whatever is not due ends without a change instead of failing;
+/// whatever is due is sampled exactly as the plain form samples it.
+#[test]
+fn the_crank_form_of_sample_skips_quietly_what_is_not_due() {
+    let (mut world, _alice, expiry) = setup();
+    let open = expiry - FIXING_WINDOW;
+    let quiet = |world: &mut World, slot: u8| {
+        let ix = world.env.ix(
+            vec![SAMPLE, slot, SAMPLE_QUIET],
+            vec![w(series()), w(board())],
+        );
+        world.env.send_payer(ix)
+    };
+    let unchanged = |world: &World| (world.quote_at(0), world.series_at(0));
+
+    // Before the window: nothing happens, and nothing fails.
+    world.env.set_time(open - 1);
+    world.post_now(SOL, PX).unwrap();
+    let before = unchanged(&world);
+    quiet(&mut world, 0).expect("before the window");
+    assert_eq!(unchanged(&world), before);
+    assert_err(world.sample(0), Error::OutsideWindow);
+
+    // Due: one sample, as the plain form takes it.
+    world.env.set_time(open);
+    quiet(&mut world, 0).expect("in the window");
+    let quote = world.quote_at(0);
+    assert_eq!(
+        (quote.fix_n, quote.fix_sum, quote.last_sample),
+        (1, PX as u64, open)
+    );
+    assert_eq!(world.series_at(0).state, SERIES_SAMPLING);
+
+    // Too soon, then a stale price: skipped.
+    world.tick(SAMPLE_SPACING - 1);
+    world.post_now(SOL, PX).unwrap();
+    let before = unchanged(&world);
+    quiet(&mut world, 0).expect("too soon");
+    assert_eq!(unchanged(&world), before);
+    assert_err(world.sample(0), Error::SampleTooSoon);
+    world.tick(MAX_PRICE_AGE + 2);
+    quiet(&mut world, 0).expect("a stale price");
+    assert_eq!(unchanged(&world), before);
+    assert_err(world.sample(0), Error::StalePrice);
+    world.post_now(SOL, PX + 300_000).unwrap();
+    quiet(&mut world, 0).unwrap();
+    assert_eq!(world.quote_at(0).fix_n, 2);
+
+    // A series that is not sampling: skipped. A slot that does not exist is
+    // still an error in either form.
+    quiet(&mut world, 1).expect("no series in slot 1");
+    assert_err(world.sample(1), Error::SeriesClosed);
+    assert_err(quiet(&mut world, 128), Error::InvalidInstruction);
+}
+
 #[test]
 fn the_fixing_is_the_average_of_its_samples() {
     let (mut world, alice, expiry) = setup();

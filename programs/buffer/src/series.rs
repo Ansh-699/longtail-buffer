@@ -114,18 +114,38 @@ fn unfixed(series: &Series, quote: &Quote) -> bool {
         || (series.state == SERIES_SETTLED && quote.settle_price == 0)
 }
 
+/// The byte after the slot in the `Sample` Hydra's crank sends: what is not
+/// due is skipped without an error.
+pub const SAMPLE_QUIET: u8 = 1;
+
 /// 14 `Sample` (rollup; anyone, and the crank): `[series (w), board (w)]`,
-/// data `slot u8`. Adds the asset's board price to the fixing.
+/// data `slot u8`, then `SAMPLE_QUIET` from the crank. Adds the asset's
+/// board price to the fixing.
 ///
 /// Allowed from the start of the fixing window; after expiry only while the
 /// fixing is short of its samples, and for a series never fixed only until
 /// it may fall back. The price must be at most 10 s old and the previous
 /// sample at least 10 s back.
+///
+/// Hydra retries a failed run within the next slots and parks the crank for
+/// good after 10 failures in a row (seen on a local rollup: a crank created
+/// 30 s before its window was parked before the window opened). So in the
+/// crank's form a sample that is not due (outside the window, too soon, a
+/// stale price, a closed series) ends without a change instead of failing.
+/// Anyone may send either form; neither samples what the other cannot.
 pub fn sample(program_id: &Address, accounts: &[AccountView], data: &mut Reader) -> ProgramResult {
     let [series, board, ..] = accounts else {
         return Err(ProgramError::NotEnoughAccountKeys);
     };
     let slot = data.u8()? as usize;
+    let quiet = data.u8().is_ok_and(|flag| flag == SAMPLE_QUIET);
+    let not_due = |error: Error| -> ProgramResult {
+        if quiet {
+            Ok(())
+        } else {
+            Err(error.into())
+        }
+    };
     let table = load_series(series, program_id)?;
     let board = load_board_mut(board, program_id)?;
     let listed = table
@@ -140,7 +160,7 @@ pub fn sample(program_id: &Address, accounts: &[AccountView], data: &mut Reader)
     let quote = board.quotes[slot].of(listed.id);
     let now = now()?;
     if !unfixed(listed, quote) {
-        return Err(Error::SeriesClosed.into());
+        return not_due(Error::SeriesClosed);
     }
     // A series never fixed and still short at the deadline returns principal
     // (`FALLBACK_AFTER`): no sample may turn that into a late fixing.
@@ -150,13 +170,13 @@ pub fn sample(program_id: &Address, accounts: &[AccountView], data: &mut Reader)
         || (now >= listed.expiry && quote.fix_n >= MIN_SAMPLES)
         || late
     {
-        return Err(Error::OutsideWindow.into());
+        return not_due(Error::OutsideWindow);
     }
     if !price.is_fresh(now, MAX_PRICE_AGE) {
-        return Err(Error::StalePrice.into());
+        return not_due(Error::StalePrice);
     }
     if quote.fix_n > 0 && now - quote.last_sample < SAMPLE_SPACING {
-        return Err(Error::SampleTooSoon.into());
+        return not_due(Error::SampleTooSoon);
     }
     quote.fix_sum = quote
         .fix_sum
@@ -265,8 +285,8 @@ pub fn schedule_sample(
     {
         return Err(KitError::MagicBlockInvalidAccount.into());
     }
-    // Exactly what Hydra will send: `Sample` over the table and the board.
-    // No signer, and neither the crank nor the cranker.
+    // Exactly what Hydra will send: `Sample` over the table and the board,
+    // in its quiet form. No signer, and neither the crank nor the cranker.
     let metas = [
         crank::SchedMeta::writable(series.address().to_bytes()),
         crank::SchedMeta::writable(board.address().to_bytes()),
@@ -291,7 +311,7 @@ pub fn schedule_sample(
             scheduled: &[crank::ScheduledIx {
                 program_id: program_id.to_bytes(),
                 metas: &metas,
-                data: &[opcode::SAMPLE, slot],
+                data: &[opcode::SAMPLE, slot, SAMPLE_QUIET],
             }],
         },
         &[Signer::from(&sponsor)],

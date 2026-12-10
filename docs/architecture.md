@@ -44,7 +44,7 @@ One table instead of a hundred series accounts means one delegation and one comm
 | 10 | Buy | rollup | owner | below |
 | 11, 12 | RequestExit, CancelExit | rollup | owner | sets or clears the position's minimum |
 | 13 | FillExit | rollup | reporter | between the owner's minimum and the program's ceiling, at a fresh price |
-| 14 | Sample | rollup | anyone, the crank | adds the board price to the fixing: from the window, 10 s apart, price at most 10 s old; after expiry only while short, and never once a series never fixed is 24 h past expiry |
+| 14 | Sample | rollup | anyone, the crank | adds the board price to the fixing: from the window, 10 s apart, price at most 10 s old; after expiry only while short, and never once a series never fixed is 24 h past expiry. The crank's form (`SAMPLE_QUIET` after the slot) ends without a change where the plain form refuses for timing, because Hydra parks a crank after 10 failed runs in a row |
 | 15 | Finalize | rollup | anyone | at expiry with 108 samples: the average. Still short 24 h later: the series falls back |
 | 16 | SettlePosition | rollup | anyone | pays the payoff at the fixing, or the notional if the series fell back |
 | 17 | PostPoolMark | rollup | reporter | between the least and the most the pool can owe |
@@ -52,7 +52,7 @@ One table instead of a hundred series accounts means one delegation and one comm
 | 21, 22, 23 | BeginCheckpoint, CheckpointUser, FinishCheckpoint | rollup | keeper, anyone, keeper | below |
 | 24 | RequestWithdrawal | rollup | owner | debits cash, raises the ticket; a user's first request of a checkpoint period commits it with op 25 as its action, later ones that period flag the account so the next checkpoint commits it |
 | 25 | PayWithdrawal | Solana | anyone | pays `min(ticket, checkpoint cap) - paid` to the owner's own token account; idempotent |
-| 26 | ScheduleSample | rollup | keeper | a Hydra crank: `Sample(slot)` every 200 slots, 180 runs |
+| 26 | ScheduleSample | rollup | keeper | a Hydra crank: `Sample(slot, SAMPLE_QUIET)` every 200 slots, 180 runs |
 | 27, 28 | CollectFees, Donate | rollup | admin, owner | fees to the treasury's account; cash to the pool for no shares |
 | 29, 30 | ReleaseAccount, CloseAccount | rollup, Solana | owner | commit and undelegate an empty account; close it and return the rent |
 

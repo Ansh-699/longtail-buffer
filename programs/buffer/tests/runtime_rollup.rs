@@ -821,15 +821,17 @@ fn the_sample_crank_is_a_bounded_hydra_crank_sponsored_by_the_checkpoint() {
     }
     expected.extend_from_slice(&0u32.to_le_bytes());
     expected.push(2);
-    expected.extend_from_slice(&2u16.to_le_bytes());
+    expected.extend_from_slice(&3u16.to_le_bytes());
     expected.extend_from_slice(ID.as_ref());
     for account in [series(), board()] {
         expected.push(2);
         expected.extend_from_slice(account.as_ref());
     }
-    expected.extend_from_slice(&[SAMPLE, 0]);
+    // `Sample` in its quiet form: Hydra parks a crank after 10 failed runs
+    // in a row, so what is not due must not fail.
+    expected.extend_from_slice(&[SAMPLE, 0, SAMPLE_QUIET]);
     assert_eq!(calls[0].data, expected);
-    // What it schedules is the instruction anyone may send: no signer.
+    // What it schedules is an instruction anyone may send: no signer.
     let sample = world.sample_ix(0);
     assert_eq!(sample.data, [SAMPLE, 0]);
     assert_eq!(sample.accounts, [w(series()), w(board())]);

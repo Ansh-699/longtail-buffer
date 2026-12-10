@@ -9,7 +9,7 @@ pub use buffer::{
     opcode::*,
     payoff,
     pool::DEAD_SHARES,
-    series::{crank_seed, SAMPLE_INTERVAL_SLOTS, SAMPLE_RUNS, SCHEDULE_LEAD},
+    series::{crank_seed, SAMPLE_INTERVAL_SLOTS, SAMPLE_QUIET, SAMPLE_RUNS, SCHEDULE_LEAD},
     state::*,
     Error, ID,
 };
