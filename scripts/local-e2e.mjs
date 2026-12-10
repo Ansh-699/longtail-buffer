@@ -42,7 +42,7 @@
 // about 170 MB a minute) and has not run to its end on this machine.
 import { writeFileSync } from "node:fs";
 import { generateKeyPairSigner, lamports } from "@solana/kit";
-import { actionEscrowPda, DELEGATION_PROGRAM_ID, topUp, topUpRentPoolPda, transferInstruction } from "rollup-kit-web";
+import { actionEscrowPda, addressBytes, DELEGATION_PROGRAM_ID, topUp, topUpRentPoolPda, transferInstruction } from "rollup-kit-web";
 import { accountBytes, banner, CLUSTERS, createMint, customCode, loadSigner, mintTo, options, rpcFor, send } from "rollup-kit-web/scripts";
 
 import {
@@ -65,6 +65,8 @@ const LOCAL_VALIDATOR = "mAGicPQYBMvcYveUZA5F5UNNwyHvfYh5xkLS2Fr1mev";
 const CAP_BELOW_MIN = 0x7012;
 /** rollup-kit's Unauthorized. */
 const UNAUTHORIZED = 0x6b04;
+/** `buffer::series::SAMPLE_INTERVAL_SLOTS`: 10 s of 50 ms rollup slots. */
+const SAMPLE_INTERVAL_SLOTS = 200;
 const SOL = 0;
 const SLOT = 0;
 const TIER = 1; // the 10% buffer
@@ -286,6 +288,16 @@ function keepPosting(price) {
   };
 }
 const fixN = async () => (await read(er, p.board, decodeBoard))?.quotes[SLOT].fixN ?? 0;
+/** Hydra's crank header (hydra-api 0.2.2 `state::Crank`): authority, its next run, interval, runs left and done. */
+async function crankState(address) {
+  const a = await accountBytes(er, address);
+  if (!a) return null;
+  const v = new DataView(a.data.buffer, a.data.byteOffset);
+  const u64 = (offset) => v.getBigUint64(offset, true);
+  return { authority: a.data.slice(0, 32), next: u64(64), interval: u64(72), remaining: u64(80), executed: u64(96) };
+}
+let crankAddress = null;
+let crankStart = 0n;
 if (crank || fixing) {
   if (fixing) await step("Buy for the fixing", er, await buy(), reporter, [user]);
   const seriesId = o.send ? (await read(er, p.series, decodeSeriesTable)).series[SLOT].id : 1;
@@ -294,12 +306,24 @@ if (crank || fixing) {
   if (crank) {
     // Accepted from a minute before the window opens.
     if (o.send) await wait(Math.max(0, opens - CONSTANTS.SCHEDULE_LEAD - Number(now()) + 1) * 1000);
-    const crankAddress = await sampleCrank(p.checkpoint, SLOT, seriesId);
+    crankAddress = await sampleCrank(p.checkpoint, SLOT, seriesId);
     const sponsorBefore = o.send ? await lamportsOn(er, p.checkpoint) : 0n;
+    const slotBefore = o.send ? await er.getSlot().send() : 0n;
     await step("ScheduleSample (Hydra crank, 180 runs every 200 slots)", er, [await program.scheduleSample({ keeper: keeper.address, slot: SLOT, seriesId })], keeper);
     if (o.send) {
+      const slotAfter = await er.getSlot().send();
       const account = await accountBytes(er, crankAddress);
       check("the crank exists in the rollup, owned by Hydra", account?.owner === HYDRA_PROGRAM_ID, `${account?.data.length} bytes`);
+      // From slot 0 Hydra would run it once a slot until it caught up with the rollup's slot.
+      const state = await crankState(crankAddress);
+      crankStart = state?.next ?? 0n;
+      const interval = BigInt(SAMPLE_INTERVAL_SLOTS);
+      check(
+        "its first run is one interval after the slot it was made in",
+        state && state.executed === 0n && crankStart >= slotBefore + interval && crankStart <= slotAfter + interval,
+        `made in slots ${slotBefore}..${slotAfter}, first run at ${crankStart}`,
+      );
+      check("its authority is the checkpoint account", state && Buffer.from(state.authority).equals(Buffer.from(addressBytes(p.checkpoint))));
       measured.crankRent = sponsorBefore - (await lamportsOn(er, p.checkpoint));
       measured.crankBytes = account?.data.length;
       stopPosting = keepPosting(FIXING_PRICE);
@@ -316,6 +340,11 @@ if (crank || fixing) {
       measured.rollupSlotMs = Math.round((Date.now() - opened) / Number(slot1 - slot0));
       const board = await read(er, p.board, decodeBoard);
       check("its samples are the posted price", board?.quotes[SLOT].fixSum === FIXING_PRICE * BigInt(board?.quotes[SLOT].fixN ?? 0), `sum ${board?.quotes[SLOT].fixSum}`);
+      // Once an interval: no more runs than intervals since the first was due.
+      const state = await crankState(crankAddress);
+      const due = slot1 >= crankStart ? (slot1 - crankStart) / BigInt(SAMPLE_INTERVAL_SLOTS) + 1n : 0n;
+      check("the crank ran once an interval, not once a slot", state && state.executed <= due + 1n, `${state?.executed} runs by slot ${slot1}, ${due} intervals due from ${crankStart}`);
+      measured.crankRunsDue = { runs: Number(state?.executed ?? -1n), due: Number(due) };
     }
     if (fixing && crank) {
       const all = await until("the crank's samples", async () => (await fixN()) >= CONSTANTS.MIN_SAMPLES, (CONSTANTS.FIXING_WINDOW - 60) * 1000);
@@ -423,6 +452,11 @@ if (o.send) {
   const landed = await until("the second checkpoint on L1", async () => (await read(l1, p.checkpoint, decodeCheckpoint))?.completeId === rollupId);
   const ticket = await until("the ticket on L1", async () => (await read(l1, mine.ticket, decodeTicket))?.requestedTotal === settledCash);
   check("the checkpoint carried the waiting requests to L1's ticket", !landed.timedOut && !ticket.timedOut, `${settledCash} atoms in ${Math.max(landed.ms, ticket.ms)} ms`);
+  // CheckpointUser commits the record and its ticket in one intent (commit_two): which L1 transactions wrote each.
+  const writers = async (account) => (await l1.getSignaturesForAddress(account, { limit: 2 }).send()).map((x) => x.signature);
+  const [userTxs, ticketTxs] = [await writers(mine.user), await writers(mine.ticket)];
+  measured.recordAndTicketSameL1Tx = userTxs[0] === ticketTxs[0];
+  console.log(`      last L1 transactions: record ${userTxs.join(", ")}; ticket ${ticketTxs.join(", ")}`);
   await wait(1_000);
   measured.checkpointUserWithTicket = payerBeforeCheckpoint - (await lamportsOn(er, p.checkpoint));
 }
