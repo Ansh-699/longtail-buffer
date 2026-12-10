@@ -8,7 +8,9 @@
 //! it loses in a rising market. The hedged result adds a daily rebalanced
 //! holding of the asset worth the position's Black-76 delta, less a cost on
 //! every unit traded. `--hedge-hours` rebalances more often when the bars
-//! allow it. Funding paid on a perp hedge is not modelled.
+//! allow it. `--funding` charges the hedge a constant annual funding rate
+//! on what it holds, as a perpetual would (zero by default: CoinGecko has no
+//! funding history to replay).
 //!
 //! [`sweep`] runs the same history once per edge (`--edges`), which is how
 //! the table in `docs/backtest.md` was made.
@@ -34,6 +36,9 @@ pub struct Params {
     pub hedge_cost: f64,
     /// Bars between hedge rebalances; 0 = once a day.
     pub hedge_every_bars: usize,
+    /// Annual funding the hedge pays on what it holds (0.10 = 10%); the
+    /// pool is long the asset, so positive funding is a cost.
+    pub funding: f64,
 }
 
 impl Default for Params {
@@ -48,6 +53,7 @@ impl Default for Params {
             utilisation: 0.0,
             hedge_cost: 0.0005,
             hedge_every_bars: 0,
+            funding: 0.0,
         }
     }
 }
@@ -275,6 +281,8 @@ pub fn simulate(times: &[i64], closes: &[f64], params: &Params) -> Result<Report
             };
             let next = (bar + step).min(expiry);
             hedge += held * (closes[next] - closes[bar]) / open;
+            let years = (next - bar) as f64 / (365.0 * per_day as f64);
+            hedge -= held * q_now * params.funding * years;
             bar = next;
         }
         hedge -= held.abs() * q * params.hedge_cost;
@@ -491,6 +499,47 @@ mod tests {
             // sold at expiry; in between it changes only as time passes.
             let paid = a.pool_hedged - b.pool_hedged;
             assert!(paid > 0.0 && paid < 0.03, "{paid}");
+        }
+    }
+
+    #[test]
+    fn funding_is_charged_on_what_the_hedge_holds() {
+        let r = 0.8 / 8_760f64.sqrt();
+        let (times, closes) = path(24 * 38, r, usize::MAX, 1.0);
+        let free = simulate(&times, &closes, &params()).unwrap();
+        let paying = simulate(
+            &times,
+            &closes,
+            &Params {
+                funding: 0.10,
+                ..params()
+            },
+        )
+        .unwrap();
+        let earning = simulate(
+            &times,
+            &closes,
+            &Params {
+                funding: -0.10,
+                ..params()
+            },
+        )
+        .unwrap();
+        for ((f, p), e) in free
+            .outcomes
+            .iter()
+            .zip(&paying.outcomes)
+            .zip(&earning.outcomes)
+        {
+            // The payoff side is untouched; the hedge pays what it earns back.
+            assert_eq!((f.pool_unhedged, f.cap_bps), (p.pool_unhedged, p.cap_bps));
+            let paid = f.pool_hedged - p.pool_hedged;
+            assert!(
+                paid > 0.0 && (paid - (e.pool_hedged - f.pool_hedged)).abs() < 1e-12,
+                "{paid}"
+            );
+            // Under a week at 10% a year on at most the whole notional.
+            assert!(paid < 0.10 * 7.0 / 365.0, "{paid}");
         }
     }
 

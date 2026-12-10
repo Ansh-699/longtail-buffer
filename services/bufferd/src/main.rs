@@ -2,8 +2,9 @@
 //!
 //! ```text
 //! bufferd run
-//! bufferd backtest --asset solana [--days 90|max] [--from 2021-01-01] [--term 30] [--buffer 10]
-//!                  [--hedge-hours 1] [--edge 35 | --edges 0,35,100 [--no-margin-too]] [--file chart.json]
+//! bufferd backtest --asset solana [--days 90|max] [--from 2021-01-01] [--term 30] [--buffers 5,10,20]
+//!                  [--hedge-hours 1] [--funding 10] [--edge 35 | --edges 0,35,100 [--no-margin-too]]
+//!                  [--file chart.json]
 //! ```
 //!
 //! `run` starts the reporter, the quoter, the keeper, the hedger and the
@@ -87,10 +88,18 @@ async fn run_backtest(args: &[String]) -> Result<()> {
         .transpose()?;
     let params = backtest::Params {
         term_days: number(args, "--term", 30)?,
-        buffer: number::<f64>(args, "--buffer", 10.0)? / 100.0,
         edge_bps: number(args, "--edge", pricing::cap::DEFAULT_EDGE_BPS)?,
+        funding: number::<f64>(args, "--funding", 0.0)? / 100.0,
         ..backtest::Params::default()
     };
+    let buffers = option(args, "--buffers")
+        .or_else(|| option(args, "--buffer"))
+        .unwrap_or_else(|| "10".into());
+    let buffers: Vec<f64> = buffers
+        .split(',')
+        .map(|b| b.trim().parse::<f64>().map(|b| b / 100.0))
+        .collect::<Result<_, _>>()
+        .map_err(|_| anyhow!("--buffers is a comma separated list of percents, not {buffers:?}"))?;
     let hedge_hours: usize = number(args, "--hedge-hours", 0)?;
     let chart = match option(args, "--file") {
         Some(path) => MarketChart::from_json(&serde_json::from_str(
@@ -119,30 +128,39 @@ async fn run_backtest(args: &[String]) -> Result<()> {
         hedge_every_bars: hedge_hours * backtest::bars_per_day(&times)? / 24,
         ..params
     };
-    match option(args, "--edges") {
-        Some(list) => {
-            let edges: Vec<u16> = list
-                .split(',')
-                .map(|edge| edge.trim().parse())
-                .collect::<Result<_, _>>()
-                .map_err(|_| anyhow!("--edges is a comma separated list of bps, not {list:?}"))?;
-            let rows = backtest::sweep(
-                &times,
-                &closes,
-                &params,
-                &edges,
-                args.iter().any(|arg| arg == "--no-margin-too"),
-            )?;
-            println!(
-                "{asset}: {} day term, {:.0}% buffer, protocol fee {} bps, {} days",
-                params.term_days,
-                params.buffer * 100.0,
-                params.protocol_fee_bps,
-                rows.first().map_or(0, |row| row.days)
-            );
-            print!("{}", backtest::table(&rows));
+    for buffer in buffers {
+        let params = backtest::Params {
+            buffer,
+            ..params.clone()
+        };
+        match option(args, "--edges") {
+            Some(list) => {
+                let edges: Vec<u16> = list
+                    .split(',')
+                    .map(|edge| edge.trim().parse())
+                    .collect::<Result<_, _>>()
+                    .map_err(|_| {
+                        anyhow!("--edges is a comma separated list of bps, not {list:?}")
+                    })?;
+                let rows = backtest::sweep(
+                    &times,
+                    &closes,
+                    &params,
+                    &edges,
+                    args.iter().any(|arg| arg == "--no-margin-too"),
+                )?;
+                println!(
+                    "\n{asset}: {} day term, {:.0}% buffer, protocol fee {} bps, hedge funding {:.0}% a year, {} days",
+                    params.term_days,
+                    params.buffer * 100.0,
+                    params.protocol_fee_bps,
+                    params.funding * 100.0,
+                    rows.first().map_or(0, |row| row.days)
+                );
+                print!("{}", backtest::table(&rows));
+            }
+            None => backtest::simulate(&times, &closes, &params)?.print(&asset, &params),
         }
-        None => backtest::simulate(&times, &closes, &params)?.print(&asset, &params),
     }
     println!("Data by CoinGecko API (https://www.coingecko.com/en/api)");
     Ok(())

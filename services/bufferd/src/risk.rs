@@ -14,8 +14,14 @@
 //!   held to what [`ASSET_RISK_BUDGET`] of the pool can lose in that case.
 //! * **The edge.** The backtest quoted with the protocol fee plus 35 bps
 //!   (`pricing::cap::edge`) and left the hedged pool about 0.3% per
-//!   position. The quoter uses the same edge; changing it means running the
-//!   backtest again.
+//!   position. The quoter uses the same edge unless `QUOTE_EDGE_BPS` says
+//!   otherwise.
+//!
+//! The backtest was reproduced in this repository on 10 Dec 2026
+//! (`docs/backtest.md`): with this repository's volatility estimator it
+//! finds higher hedged means and smaller worst positions than M0, and would
+//! also sell SOL 5%. The table below stays at M0's figures, the more
+//! cautious ones, until the owner chooses.
 //!
 //! A series the quoter could not quote is never listed
 //! ([`crate::keeper`]).
