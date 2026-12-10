@@ -33,7 +33,7 @@ cp .env.example .env    # names only; fill what you use. Nothing below needs a v
 
 # The program and its tests
 cargo build-sbf --manifest-path programs/buffer/Cargo.toml --features bpf-entrypoint --sbf-out-dir target/deploy
-REQUIRE_REAL_DLP=1 cargo test -p buffer --features runtime-tests   # 22 unit + 101 on the built .so
+REQUIRE_REAL_DLP=1 cargo test -p buffer --features runtime-tests   # 22 unit + 105 on the built .so
 cargo test -p pricing -p bufferd                                   # 23 + 57 (4 more need a key, below)
 
 # The client, the app and its checks
@@ -63,7 +63,8 @@ cargo run -p bufferd -- backtest --asset solana --days max --from 2021-01-01 --b
 | Claim | How it was checked (10 Dec 2026) |
 | --- | --- |
 | The program builds for SBF (125 KB) | `cargo build-sbf`, cargo-build-sbf 4.5.0, platform-tools v1.57 (Equinox pins 4.1.0 and v1.54; not tried) |
-| Every instruction runs with its refusals, in local mode | `REQUIRE_REAL_DLP=1 cargo test -p buffer --features runtime-tests`: 123 passed, 101 of them LiteSVM tests on the built `.so` across custody, buy and settle, exit, pool and checkpoint, plus 22 unit tests |
+| Every instruction runs with its refusals, in local mode | `REQUIRE_REAL_DLP=1 cargo test -p buffer --features runtime-tests`: 127 passed, 105 of them LiteSVM tests on the built `.so` across custody, buy and settle, exit, pool and checkpoint, plus 22 unit tests |
+| No instruction takes an account it should refuse | `runtime_substitution.rs`: every account slot of 30 of the 32 instructions (not the two one-time initialisers), filled in turn with every other account of the test world (another signer for a signature), the instruction's own other accounts included, is refused unless the slot is unread in local mode or the substitute holds the same role. Two mutations (no vault check in `Deposit`, no reporter check in `FillExit`) were each caught |
 | Delegation on create works against MagicBlock's real delegation program | 3 of the 13 rollup-mode tests load `DELeGG...so` from the installed `@magicblock-labs/ephemeral-validator` 2.0.3 package; with `REQUIRE_REAL_DLP=1` a missing binary fails the run instead of skipping. The other rollup-mode tests (commits, the payout action, release, the ephemeral board, the sample crank) run against rollup-kit's mock Magic program and a recorder in Hydra's place, each recorded call compared with the official crate's serialisation |
 | The money invariants hold over random histories | `runtime_property.rs`: eleven seeded walks of 300 steps over deposits, buys, exits, fixings, fallbacks, pool moves, fees, checkpoints, payouts from mainnet's copies and rollup resets, with a reporter and keeper that also attempt what they must not be able to do |
 | An early exit pays no more than the payoff at purchase, up to half a lock after 15 days | `position.rs` unit tests and `runtime_exit.rs` (a fill above the ramp right after buying is refused; halfway through the ramp a quarter of the lock is the most). Three one-line mutations of the ramp (always half a lock, no recorded life, no upper clamp) were each caught |
@@ -129,7 +130,8 @@ It builds on two things: `rollup-kit`, written in the same window for all five L
 ```
 programs/buffer/     src/{lib,state,error,admin,custody,checkpoint,board,series,position,pool,payoff}.rs
                      tests/{common,runtime_custody,runtime_buy_settle,runtime_exit,runtime_pool,
-                            runtime_checkpoint,runtime_property,runtime_rollup,abi_fixtures}.rs
+                            runtime_checkpoint,runtime_property,runtime_rollup,runtime_substitution,
+                            abi_fixtures}.rs
 crates/pricing/      Black-76, volatility, the cap solver, marks; fixtures/golden.json
 services/bufferd/    src/{main,service,risk,market,quoter,keeper,hedger,chain,backtest,live}.rs  deploy/bufferd.service
 clients/buffer/      src/{constants,pda,accounts,instructions,errors,mark}.ts  fixtures/buffer.json  test/
