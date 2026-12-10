@@ -457,6 +457,7 @@ fn buying_moves_the_notional_into_escrow_and_locks_the_cap() {
     assert_eq!(world.cash(&key), 0, "the deposit is not credited yet");
     let pool_before = world.pool_state();
     assert_eq!(pool_before.cash, POOL as i64);
+    let bought_at = world.env.now;
     world.buy(&alice, 0, B10, N, 1_120).unwrap();
 
     let account = world.account(&key);
@@ -475,7 +476,8 @@ fn buying_moves_the_notional_into_escrow_and_locks_the_cap() {
             state: POSITION_OPEN,
             buffer_bps: 1_000,
             cap_bps: 1_120,
-            _pad: [0; 6],
+            _pad: [0; 2],
+            life: (expiry - bought_at) as u32,
             notional: N,
             strike: PX as u64,
             expiry,

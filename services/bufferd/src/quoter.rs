@@ -135,7 +135,7 @@ pub fn exit_fill(
         return None;
     }
     let offered = position_mark(position, board, now) * (1.0 - f64::from(exit_spread_bps) / 1e4);
-    let ceiling = exit_ceiling(position, board.price).ok()?;
+    let ceiling = exit_ceiling(position, board.price, now).ok()?;
     let value = (offered.max(0.0) as u64).min(ceiling);
     (value >= position.min_out).then_some(value)
 }
@@ -171,12 +171,14 @@ mod tests {
         pool
     }
 
+    /// Bought at time 0, 30 days before expiry.
     fn position(state: u8, min_out: u64) -> Position {
         Position {
             series_id: 1,
             state,
             buffer_bps: 1_000,
             cap_bps: 1_120,
+            life: 30 * DAY as u32,
             notional: 100_000_000,
             strike: 150_000_000,
             expiry: 30 * DAY,
@@ -298,7 +300,7 @@ mod tests {
         let mark = position_mark(&asked, &SOL, 0);
         let value = exit_fill(&asked, &SOL, 0, 50).expect("the mark meets the floor");
         assert_eq!(value, (mark * 0.995) as u64);
-        assert!(value >= asked.min_out && value <= exit_ceiling(&asked, SOL.price).unwrap());
+        assert!(value >= asked.min_out && value <= exit_ceiling(&asked, SOL.price, 0).unwrap());
         // The owner wants more than the quoter pays: the request stays open.
         let greedy = position(POSITION_EXIT_REQUESTED, value + 1);
         assert_eq!(exit_fill(&greedy, &SOL, 0, 50), None);
@@ -321,7 +323,7 @@ mod tests {
             price: 200_000_000,
             ..SOL
         };
-        let ceiling = exit_ceiling(&asked, high.price).unwrap();
+        let ceiling = exit_ceiling(&asked, high.price, 29 * DAY).unwrap();
         assert_eq!(ceiling, 111_200_000);
         let value = exit_fill(&asked, &high, 29 * DAY, 0).unwrap();
         assert!(value <= ceiling && value > 111_000_000, "{value}");
@@ -337,10 +339,148 @@ mod tests {
             for now in [0, 15 * DAY, 29 * DAY] {
                 let board = AssetMark { price, ..SOL };
                 if let Some(value) = exit_fill(&asked, &board, now, 50) {
-                    assert!(value <= exit_ceiling(&asked, price).unwrap());
+                    assert!(value <= exit_ceiling(&asked, price, now).unwrap());
                     assert!(value >= asked.min_out);
                 }
             }
         }
+    }
+
+    /// Honest marks over a grid: volatility at purchase 60%, 80% and 120%,
+    /// both buffers sold, the cap each would have been quoted at, every
+    /// price from 30% down to 30% up, and the position's age in days. Each
+    /// entry: the age, and by how much (in locks) the honest value exceeds
+    /// the ceiling and the payoff at that price.
+    fn honest_excess(vol_now_over_vol: f64) -> Vec<(i64, f64, f64)> {
+        let mut out = vec![];
+        for sigma in [0.6, 0.8, 1.2] {
+            for buffer_bps in [500u16, 1_000] {
+                let buffer = f64::from(buffer_bps) / 1e4;
+                let cap_bps = cap::quote_bps(
+                    sigma,
+                    30.0 / 365.0,
+                    buffer,
+                    0.0,
+                    cap::edge(10, 35, 0.0),
+                    5_000,
+                );
+                let p = Position {
+                    buffer_bps,
+                    cap_bps,
+                    ..position(POSITION_EXIT_REQUESTED, 1)
+                };
+                let lock = buffer::payoff::lock(p.notional, cap_bps).unwrap() as f64;
+                for age_days in [0, 1, 3, 7, 15, 22, 29] {
+                    let now = age_days * DAY;
+                    for step in 0..=120 {
+                        let price = (p.strike as f64 * (0.7 + 0.005 * f64::from(step))) as u64;
+                        let board = AssetMark {
+                            price,
+                            vol_bps: (sigma * vol_now_over_vol * 1e4) as u32,
+                            fwd_bps: 0,
+                        };
+                        let honest = position_mark(&p, &board, now);
+                        let ceiling = exit_ceiling(&p, price, now).unwrap() as f64;
+                        let intrinsic = buffer::payoff::payoff(
+                            price, p.strike, p.notional, buffer_bps, cap_bps,
+                        )
+                        .unwrap() as f64;
+                        // One atom of rounding is not an excess.
+                        out.push((
+                            age_days,
+                            (honest - ceiling - 1.0) / lock,
+                            (honest - intrinsic) / lock,
+                        ));
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn the_ramped_exit_ceiling_never_caps_an_honest_fill_unless_volatility_fell() {
+        // Volatility as at purchase or higher: the honest value is under the
+        // ceiling at every price and age, so the quoter can always pay it.
+        for ratio in [1.0, 1.5] {
+            let worst = honest_excess(ratio)
+                .into_iter()
+                .map(|(_, x, _)| x)
+                .fold(f64::MIN, f64::max);
+            assert!(worst <= 0.0, "volatility x{ratio}: {worst}");
+        }
+        // A quarter less volatility makes a young position worth more than
+        // its payoff before the ramp allows it: the fill is capped by at
+        // most 6% of the lock, about half a percent of the notional.
+        let fell = honest_excess(0.75)
+            .into_iter()
+            .map(|(_, x, _)| x)
+            .fold(f64::MIN, f64::max);
+        assert!(fell > 0.0 && fell < 0.06, "{fell}");
+        // Half the volatility, at once: capped by at most 30% of the lock in
+        // the first days, never after the ramp.
+        let halved = honest_excess(0.5);
+        let early = halved
+            .iter()
+            .filter(|(age, ..)| *age < 15)
+            .map(|(_, x, _)| *x)
+            .fold(f64::MIN, f64::max);
+        let late = halved
+            .iter()
+            .filter(|(age, ..)| *age >= 15)
+            .map(|(_, x, _)| *x)
+            .fold(f64::MIN, f64::max);
+        assert!(early > 0.0 && early < 0.30, "{early}");
+        assert!(late <= 0.0, "{late}");
+    }
+
+    #[test]
+    fn half_a_lock_is_the_least_ceiling_honest_fills_fit_under_once_a_position_is_old() {
+        // Past the ramp the allowance is half the lock. The largest honest
+        // excess over the payoff seen on the grid, volatility halved or not,
+        // is over a quarter of the lock: a ceiling much tighter than half
+        // would refuse fair exits late in a position's life.
+        let most = [0.5, 0.75, 1.0, 1.5]
+            .into_iter()
+            .flat_map(honest_excess)
+            .filter(|(age, ..)| *age >= 15)
+            .map(|(.., over_payoff)| over_payoff)
+            .fold(f64::MIN, f64::max);
+        assert!(most > 0.25 && most < 0.5, "{most}");
+    }
+
+    #[test]
+    fn the_pool_mark_bounds_are_reached_by_honest_marks() {
+        // The program holds the mark between the floors (`min_liability`)
+        // and everything held (`locked + escrow`). Without a volatility it
+        // cannot do better: honest marks come within a percent of both ends.
+        let p = position(POSITION_OPEN, 0);
+        let (n, floor, most) = (p.notional as f64, 0.10 * 1e8, 1.112 * 1e8);
+        let at = |q: f64, vol_bps: u32, now: i64| {
+            position_mark(
+                &p,
+                &AssetMark {
+                    price: (p.strike as f64 * q) as u64,
+                    vol_bps,
+                    fwd_bps: 0,
+                },
+                now,
+            )
+        };
+        // Every honest mark lies inside the bounds.
+        for q in [0.01, 0.3, 0.9, 1.0, 1.1, 1.5, 4.0] {
+            for vol_bps in [2_000, 8_000, 30_000] {
+                for now in [0, 15 * DAY, 30 * DAY - 60] {
+                    let mark = at(q, vol_bps, now);
+                    assert!(
+                        mark >= floor - 1.0 && mark <= most + 1.0,
+                        "{q} {vol_bps} {now}: {mark}"
+                    );
+                }
+            }
+        }
+        // A crash to nothing: the floor. Far above the cap near expiry: all of it.
+        assert!(at(0.001, 8_000, 29 * DAY) < floor + 0.01 * n);
+        assert!(at(2.0, 8_000, 29 * DAY) > most - 0.01 * n);
     }
 }

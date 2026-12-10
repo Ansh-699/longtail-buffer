@@ -13,13 +13,13 @@ const LOCK: u64 = 11_200_000;
 const FEE: u64 = 100_000;
 const PROVIDER: [u8; 32] = [21; 32];
 
-/// A pool, a SOL series in slot 0, and alice holding 100 USDC of the 10%
-/// tier struck at 150 dollars, everything checkpointed.
+/// A pool, a 30 day SOL series in slot 0, and alice holding 100 USDC of
+/// the 10% tier struck at 150 dollars, everything checkpointed.
 fn setup() -> (World, Keypair, i64) {
     let mut world = World::new();
     world.provider(21, POOL);
     let alice = world.user(11, 1_000 * USDC);
-    let expiry = world.list(0, SOL, 7);
+    let expiry = world.list(0, SOL, 30);
     world.refresh();
     world.quote(0, CAPS).unwrap();
     world.buy(&alice, 0, B10, N, 0).unwrap();
@@ -115,14 +115,63 @@ fn a_fill_pays_the_owner_and_releases_the_position() {
     assert_err(world.settle(&key, 0), Error::NoPosition);
 }
 
+/// Moves the clock past the exit ramp, so the ceiling allows the whole
+/// half lock of time value.
+fn age_fully(world: &mut World) {
+    world.tick(EXIT_RAMP);
+    world.refresh();
+}
+
+#[test]
+fn right_after_buying_an_exit_pays_no_more_than_the_payoff() {
+    let (mut world, alice, _expiry) = setup();
+    let key = alice.pubkey();
+    let position = world.account(&key).positions[0];
+    let bought = position.expiry - i64::from(position.life);
+    let ceiling_at =
+        |world: &World| N + (LOCK / 2) * (world.env.now - bought) as u64 / EXIT_RAMP as u64;
+    // A reporter working with the buyer cannot turn a buy and an exit into
+    // half a lock: at an unchanged price the ceiling is the notional, plus
+    // the few atoms of allowance the seconds since the purchase earned.
+    world.request_exit(&alice, 0, 1).unwrap();
+    world.refresh();
+    let ceiling = ceiling_at(&world);
+    assert!(ceiling < N + 100, "{ceiling}");
+    assert_err(
+        world.fill_exit(&key, 0, N + LOCK / 2),
+        Error::ExitOutOfBounds,
+    );
+    assert_err(
+        world.fill_exit(&key, 0, ceiling + 1),
+        Error::ExitOutOfBounds,
+    );
+    assert_eq!(world.pool_state().escrow, N, "nothing was paid");
+    // Halfway through the ramp, a quarter of the lock.
+    world.env.set_time(bought + EXIT_RAMP / 2);
+    world.refresh();
+    let ceiling = ceiling_at(&world);
+    assert!(
+        ceiling > N + LOCK / 4 && ceiling < N + LOCK / 4 + 100,
+        "{ceiling}"
+    );
+    assert_err(
+        world.fill_exit(&key, 0, ceiling + 1),
+        Error::ExitOutOfBounds,
+    );
+    world
+        .fill_exit(&key, 0, ceiling)
+        .expect("the ceiling itself");
+    assert_eq!(world.cash(&key), (900 * USDC + ceiling) as i64);
+}
+
 #[test]
 fn a_fill_stays_between_the_owners_floor_and_the_programs_ceiling() {
     let (mut world, alice, _expiry) = setup();
     let key = alice.pubkey();
     world.request_exit(&alice, 0, 98 * USDC).unwrap();
-    world.refresh();
-    // At the strike the position would settle for its notional; the
-    // ceiling adds half the lock for time value: 105.6.
+    age_fully(&mut world);
+    // At the strike the position would settle for its notional; past the
+    // ramp the ceiling adds half the lock for time value: 105.6.
     let ceiling = N + LOCK / 2;
     assert_err(
         world.fill_exit(&key, 0, 98 * USDC - 1),
@@ -152,11 +201,13 @@ fn the_ceiling_follows_the_price() {
     let (mut world, alice, _expiry) = setup();
     let key = alice.pubkey();
     world.request_exit(&alice, 0, 1).unwrap();
+    age_fully(&mut world);
     world.walk_price(SOL, PX * 80 / 100);
     assert_err(world.fill_exit(&key, 0, 95_600_001), Error::ExitOutOfBounds);
     world.fill_exit(&key, 0, 95_600_000).unwrap();
 
-    // 30% up: capped at 111.2, which is everything the pool holds for it.
+    // 30% up: capped at 111.2, which is everything the pool holds for it,
+    // at any age.
     let (mut world, alice, _expiry) = setup();
     let key = alice.pubkey();
     world.request_exit(&alice, 0, 1).unwrap();
@@ -172,7 +223,7 @@ fn the_ceiling_follows_the_price() {
     let (mut world, alice, _expiry) = setup();
     let key = alice.pubkey();
     world.request_exit(&alice, 0, N + LOCK / 2 + 1).unwrap();
-    world.refresh();
+    age_fully(&mut world);
     for value in [N + LOCK / 2, N + LOCK / 2 + 1, N + LOCK] {
         assert_err(world.fill_exit(&key, 0, value), Error::ExitOutOfBounds);
     }

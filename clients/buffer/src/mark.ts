@@ -4,6 +4,7 @@
  * `payoff.rs` (integers, the one that moves money). `test/mark.test.ts`
  * reproduces the golden vectors of both.
  */
+import { CONSTANTS } from "./constants.ts";
 
 /** Standard normal distribution function (Hart, as given by West 2005): the coefficients of `black76.rs`. */
 export function normCdf(x: number): number {
@@ -132,13 +133,20 @@ export function positionValue(
 }
 
 /**
- * The most the program lets the quoter pay for an early exit at `price`:
- * the payoff there plus half the lock, and never more than the pool holds
- * for the position.
+ * The most the program lets the quoter pay for an early exit at `price` and
+ * unix time `now`: the payoff there plus a time-value allowance that grows
+ * from nothing at purchase to half the lock after `CONSTANTS.EXIT_RAMP`,
+ * and never more than the pool holds for the position.
  */
-export function exitCeilingAtoms(position: { notional: bigint; strike: bigint; bufferBps: number; capBps: number }, price: bigint): bigint {
+export function exitCeilingAtoms(
+  position: { notional: bigint; strike: bigint; bufferBps: number; capBps: number; life: number; expiry: bigint },
+  price: bigint,
+  now: number,
+): bigint {
   const lock = lockAtoms(position.notional, position.capBps);
-  const value = payoffAtoms(price, position.strike, position.notional, position.bufferBps, position.capBps) + lock / 2n;
+  const age = BigInt(Math.min(Math.max(position.life - (Number(position.expiry) - Math.floor(now)), 0), CONSTANTS.EXIT_RAMP));
+  const allowance = ((lock / 2n) * age) / BigInt(CONSTANTS.EXIT_RAMP);
+  const value = payoffAtoms(price, position.strike, position.notional, position.bufferBps, position.capBps) + allowance;
   const held = position.notional + lock;
   return value < held ? value : held;
 }

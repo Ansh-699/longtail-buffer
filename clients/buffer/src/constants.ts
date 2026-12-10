@@ -52,6 +52,8 @@ export const CONSTANTS = {
   MAX_MARK_AGE: 120,
   /** The fixing is sampled over the last 30 minutes; buying and exits end when it starts. */
   FIXING_WINDOW: 1_800,
+  /** An early exit's time-value allowance grows from nothing to half the lock over this many seconds after purchase. */
+  EXIT_RAMP: 1_296_000,
   SAMPLE_SPACING: 10,
   MIN_SAMPLES: 108,
   /** A series still short of samples this long after expiry returns principal. */

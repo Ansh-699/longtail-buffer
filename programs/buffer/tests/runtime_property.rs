@@ -378,6 +378,7 @@ impl Walk {
                 state: POSITION_OPEN,
                 buffer_bps,
                 cap_bps: cap,
+                life: (listed.expiry - self.now()) as u32,
                 notional,
                 strike: self.board_price(asset),
                 expiry: listed.expiry,
@@ -482,7 +483,7 @@ impl Walk {
             return;
         }
         let asset = self.world.series_at(position.slot).asset;
-        let ceiling = exit_ceiling(&position, self.board_price(asset)).unwrap();
+        let ceiling = exit_ceiling(&position, self.board_price(asset), self.now()).unwrap();
         let held = position.notional + payoff::lock(position.notional, position.cap_bps).unwrap();
         assert!(ceiling <= held);
         let over = ceiling + 1 + self.rng.below(USDC);
@@ -1055,13 +1056,16 @@ fn walk(seed: u64) -> Done {
     walk.done
 }
 
-/// Three seeds, each on its own thread. Every walk must have been busy, and
+/// Eight seeds, each on its own thread. Every walk must have been busy, and
 /// between them every rarer path ran too: an exit filled, a series that
 /// fell back and returned principal, a provider redeemed, a buy stopped at
-/// the utilisation limit, a payout held back until a checkpoint.
+/// the utilisation limit, a payout held back until a checkpoint. (Three
+/// walks were enough until the exit ramp made exit gains small in the
+/// walk's short-lived series; held-back payouts then came up once in three
+/// walks, so five more walks run instead of lowering the floor.)
 #[test]
 fn money_is_conserved_over_seeded_walks() {
-    let seeds = [1u64, 2, 0xB0FFE2];
+    let seeds = [1u64, 2, 0xB0FFE2, 3, 4, 5, 6, 7];
     let walks: Vec<Done> = std::thread::scope(|scope| {
         let running: Vec<_> = seeds
             .iter()

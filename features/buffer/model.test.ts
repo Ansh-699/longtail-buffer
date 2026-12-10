@@ -102,7 +102,13 @@ describe("positions", () => {
     expect(held.value).toBeLessThan(101e6);
     expect(held.bar).toBeGreaterThan(0.8);
     expect(held.bar).toBeLessThan(0.92);
-    expect(held.exitCeiling).toBe(100n * USDC + 5_600_000n);
+    // Viewed before its purchase (a 7 day position, 20 days out) the exit
+    // ceiling is the payoff at the board price, with nothing for time value.
+    expect(held.exitCeiling).toBe(100n * USDC);
+    // Five days after the purchase a third of the half lock (5.6) is on top.
+    const bought = Number(user.positions[1].expiry) - user.positions[1].life;
+    const later = model.positionView(user.positions[1], 1, table, board, bought + 5 * model.DAY);
+    expect(later?.exitCeiling).toBe(100n * USDC + 1_866_666n);
   });
 
   it("follows a position through its last half hour and after", () => {

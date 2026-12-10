@@ -34,7 +34,7 @@ export const LAYOUTS = {
   Receipt: { size: 96, fields: { owner: 16, deposited_total: 48, paid_total: 56, payer: 64 } },
   Position: {
     size: 48,
-    fields: { series_id: 0, slot: 4, state: 5, buffer_bps: 6, cap_bps: 8, notional: 16, strike: 24, expiry: 32, min_out: 40 },
+    fields: { series_id: 0, slot: 4, state: 5, buffer_bps: 6, cap_bps: 8, life: 12, notional: 16, strike: 24, expiry: 32, min_out: 40 },
   },
   User: {
     size: 512,
@@ -142,6 +142,8 @@ export interface Position {
   state: number;
   bufferBps: number;
   capBps: number;
+  /** Seconds from the purchase to expiry: the position's age is this less the time left. */
+  life: number;
   notional: bigint;
   /** The board price when the position opened. */
   strike: bigint;
@@ -157,6 +159,7 @@ function position(s: View, o: number): Position {
     state: s.u8(o + f.state),
     bufferBps: s.u16(o + f.buffer_bps),
     capBps: s.u16(o + f.cap_bps),
+    life: s.u32(o + f.life),
     notional: s.u64(o + f.notional),
     strike: s.u64(o + f.strike),
     expiry: s.i64(o + f.expiry),

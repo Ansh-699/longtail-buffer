@@ -136,7 +136,9 @@ pub fn buy(program_id: &Address, accounts: &[AccountView], data: &mut Reader) ->
         state: POSITION_OPEN,
         buffer_bps,
         cap_bps,
-        _pad: [0; 6],
+        _pad: [0; 2],
+        // Positive: buying ends at least a fixing window before expiry.
+        life: u32::try_from(listed.expiry - now).unwrap_or(u32::MAX),
         notional,
         strike: price.value as u64,
         expiry: listed.expiry,
@@ -251,10 +253,11 @@ fn close_position(
     Ok(())
 }
 
-/// The most a reporter may pay for an early exit: what the position would
-/// pay if it settled at `price`, plus half its lock for time value, and
-/// never more than the pool holds for it.
-pub fn exit_ceiling(position: &Position, price: u64) -> Result<u64, KitError> {
+/// The most a reporter may pay for an early exit at `now`: what the
+/// position would pay if it settled at `price`, plus a time-value allowance
+/// that grows from nothing at purchase to half its lock after
+/// [`EXIT_RAMP`], and never more than the pool holds for it.
+pub fn exit_ceiling(position: &Position, price: u64, now: i64) -> Result<u64, KitError> {
     let lock = payoff::lock(position.notional, position.cap_bps)?;
     let intrinsic = payoff::payoff(
         price,
@@ -263,14 +266,20 @@ pub fn exit_ceiling(position: &Position, price: u64) -> Result<u64, KitError> {
         position.buffer_bps,
         position.cap_bps,
     )?;
-    Ok(add(intrinsic, lock / 2)?.min(add(position.notional, lock)?))
+    let age = i64::from(position.life)
+        .saturating_sub(position.expiry.saturating_sub(now))
+        .clamp(0, EXIT_RAMP);
+    // Rounded down; at most half the lock.
+    let allowance = (u128::from(lock / 2) * age as u128 / EXIT_RAMP as u128) as u64;
+    Ok(add(intrinsic, allowance)?.min(add(position.notional, lock)?))
 }
 
 /// 13 `FillExit` (rollup; reporter): `[reporter (s), config, user (w),
 /// receipt, ticket, pool (w), series (w), board, checkpoint (w)]`, data
 /// `index u8, value u64`. Closes a position whose owner asked to exit, for
 /// `value`: at least the owner's `min_out` and at most [`exit_ceiling`] at
-/// a price at most 10 s old. Until the fixing window opens.
+/// a price at most 10 s old and the position's age. Until the fixing
+/// window opens.
 pub fn fill_exit(
     program_id: &Address,
     accounts: &[AccountView],
@@ -312,7 +321,7 @@ pub fn fill_exit(
     if !price.is_fresh(now, MAX_PRICE_AGE) {
         return Err(Error::StalePrice.into());
     }
-    if value < position.min_out || value > exit_ceiling(&position, price.value as u64)? {
+    if value < position.min_out || value > exit_ceiling(&position, price.value as u64, now)? {
         return Err(Error::ExitOutOfBounds.into());
     }
     close_position(account, pool, table, index, value)?;
@@ -428,15 +437,57 @@ mod tests {
     }
 
     #[test]
-    fn the_exit_ceiling_is_intrinsic_plus_half_the_lock_capped_at_what_is_held() {
-        let p = position();
+    fn the_exit_ceiling_is_intrinsic_plus_half_the_lock_once_the_position_is_old_enough() {
+        // Bought 30 days before expiry; `now` is EXIT_RAMP later.
+        let p = Position {
+            life: 30 * 86_400,
+            expiry: 30 * 86_400,
+            ..position()
+        };
+        let old = EXIT_RAMP;
         // At the strike the position would pay its notional; the lock is 12.
-        assert_eq!(exit_ceiling(&p, 150_000_000), Ok(106_000_000));
+        assert_eq!(exit_ceiling(&p, 150_000_000, old), Ok(106_000_000));
         // Deep under the buffer: 0.6 + 0.1 of the notional, plus 6.
-        assert_eq!(exit_ceiling(&p, 90_000_000), Ok(76_000_000));
+        assert_eq!(exit_ceiling(&p, 90_000_000, old), Ok(76_000_000));
         // Near the cap the ceiling is everything held, never more.
-        assert_eq!(exit_ceiling(&p, 165_000_000), Ok(112_000_000));
-        assert_eq!(exit_ceiling(&p, u64::MAX), Ok(112_000_000));
+        assert_eq!(exit_ceiling(&p, 165_000_000, old), Ok(112_000_000));
+        assert_eq!(exit_ceiling(&p, u64::MAX, old), Ok(112_000_000));
+        // Older still: no more than half the lock.
+        assert_eq!(exit_ceiling(&p, 150_000_000, old + 86_400), Ok(106_000_000));
+    }
+
+    #[test]
+    fn a_fresh_position_exits_at_no_more_than_its_payoff() {
+        let p = Position {
+            life: 30 * 86_400,
+            expiry: 30 * 86_400,
+            ..position()
+        };
+        // At purchase: the payoff at the board price and nothing on top, so
+        // a buy and an immediate exit at an unchanged price returns the
+        // notional and no more.
+        assert_eq!(exit_ceiling(&p, 150_000_000, 0), Ok(100_000_000));
+        assert_eq!(exit_ceiling(&p, 90_000_000, 0), Ok(70_000_000));
+        // The allowance grows in a straight line: a third of the ramp, a
+        // third of the half lock (6 USDC), rounded down.
+        assert_eq!(
+            exit_ceiling(&p, 150_000_000, EXIT_RAMP / 3),
+            Ok(102_000_000)
+        );
+        assert_eq!(
+            exit_ceiling(&p, 150_000_000, EXIT_RAMP / 2),
+            Ok(103_000_000)
+        );
+        assert_eq!(exit_ceiling(&p, 150_000_000, 1), Ok(100_000_004));
+        // A clock before the purchase (or a record of no life) allows nothing.
+        assert_eq!(exit_ceiling(&p, 150_000_000, -5), Ok(100_000_000));
+        let unrecorded = Position { life: 0, ..p };
+        assert_eq!(
+            exit_ceiling(&unrecorded, 150_000_000, EXIT_RAMP),
+            Ok(100_000_000)
+        );
+        // Above the cap nothing is added at any age: it pays what is held.
+        assert_eq!(exit_ceiling(&p, 200_000_000, 0), Ok(112_000_000));
     }
 
     #[test]

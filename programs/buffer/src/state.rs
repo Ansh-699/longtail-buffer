@@ -47,6 +47,14 @@ pub const MAX_MARK_AGE: i64 = 120;
 /// The fixing is sampled over the last this many seconds before expiry.
 /// Buying and exits end when it starts.
 pub const FIXING_WINDOW: i64 = 1_800;
+/// An early exit may pay a position's time value on top of its payoff at
+/// the board price, up to half its lock; that allowance grows from nothing
+/// at purchase to the whole half over this many seconds (15 days). An
+/// honest mark sits under the payoff for the first days of a 30 day
+/// position, so a reporter colluding with a buyer can no longer take half a
+/// lock from a buy and an immediate exit, again and again: what it can take
+/// is held to half a lock per position per 15 days.
+pub const EXIT_RAMP: i64 = 15 * 86_400;
 pub const SAMPLE_SPACING: i64 = 10;
 /// Samples a fixing needs (60% of the 180 the window has room for).
 pub const MIN_SAMPLES: u32 = 108;
@@ -168,7 +176,10 @@ pub struct Position {
     pub state: u8,
     pub buffer_bps: u16,
     pub cap_bps: u16,
-    pub _pad: [u8; 6],
+    pub _pad: [u8; 2],
+    /// Seconds from the purchase to expiry (saturating): the position's age
+    /// is this less the time left. Bounds the early exit (`EXIT_RAMP`).
+    pub life: u32,
     /// USDC atoms paid in.
     pub notional: u64,
     /// The board price when the position opened.
@@ -185,7 +196,8 @@ impl Position {
         state: POSITION_EMPTY,
         buffer_bps: 0,
         cap_bps: 0,
-        _pad: [0; 6],
+        _pad: [0; 2],
+        life: 0,
         notional: 0,
         strike: 0,
         expiry: 0,

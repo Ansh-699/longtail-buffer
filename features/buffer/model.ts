@@ -173,7 +173,7 @@ export function positionView(position: Position, index: number, table: SeriesTab
     daysLeft: Math.max(expiry - now, 0) / DAY,
     exitRequested: position.state === CONSTANTS.POSITION_EXIT_REQUESTED,
     minOut: position.minOut,
-    exitCeiling: priced ? exitCeilingAtoms(position, price.price) : null,
+    exitCeiling: priced ? exitCeilingAtoms(position, price.price, now) : null,
     phase,
   };
 }

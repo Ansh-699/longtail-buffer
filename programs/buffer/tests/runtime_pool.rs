@@ -137,10 +137,11 @@ fn a_mark_outside_bounds_that_moved_is_held_to_them() {
     world.buy(&alice, 0, B10, N, 0).unwrap();
     // Marked at everything the pool holds for both positions.
     world.post_mark(2 * (N + LOCK)).unwrap();
-    // One position leaves at its ceiling: the mark is now above the most
-    // the pool can owe, and counts as that most.
+    // One position leaves at its payoff (all a fresh position may exit
+    // at): the mark is now above the most the pool can owe, and counts as
+    // that most.
     world.request_exit(&alice, 0, 1).unwrap();
-    world.fill_exit(&alice.pubkey(), 0, N + LOCK / 2).unwrap();
+    world.fill_exit(&alice.pubkey(), 0, N).unwrap();
     let pool = world.pool_state();
     assert!(world.board_state().liability_mark > pool.locked + pool.escrow);
     // NAV = cash + (locked + escrow) - (locked + escrow) = cash.
