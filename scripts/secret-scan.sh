@@ -6,7 +6,8 @@
 # near zero):
 #   1. Keypair files (*keypair*.json, id.json) anywhere outside the
 #      gitignored build and key directories.
-#   2. 64-byte JSON arrays (the solana-keygen format) in any text file.
+#   2. 64-byte JSON arrays (the solana-keygen format) in any text file,
+#      unless every byte is zero (hash libraries carry such buffers).
 #   3. JWK private material ("kty" with a "d" value) in non-test source.
 #   4. An API key assigned in source: a CoinGecko key (CG-...) or a literal
 #      next to an x-cg-*-api-key header, outside tests.
@@ -14,12 +15,17 @@
 #
 # Exit 1 on any hit. Never prints the matched secret itself, only the file
 # and line.
+#
+# Skipped: node_modules at any depth, and at the top level .git, target,
+# dist, .keys and .local-rollup (the ledgers of the kit's local-rollup.sh,
+# which hold the validators' own throwaway keys). All are gitignored. The
+# app's build output (.next) is scanned.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
 status=0
-PRUNE=(-path ./node_modules -prune -o -path ./.git -prune -o -path ./target -prune -o -path ./dist -prune -o -path ./.keys -prune -o)
-EXCLUDE=(--exclude-dir=node_modules --exclude-dir=.git --exclude-dir=target --exclude-dir=dist --exclude-dir=.keys)
+PRUNE=(\( -name node_modules -o -path ./.git -o -path ./target -o -path ./dist -o -path ./.keys -o -path ./.local-rollup \) -prune -o)
+EXCLUDE=(--exclude-dir=node_modules --exclude-dir=.git --exclude-dir=target --exclude-dir=dist --exclude-dir=.keys --exclude-dir=.local-rollup)
 
 # 1. Keypair files. cargo build-sbf writes program keypairs into
 # target/deploy, which is gitignored and pruned above.
@@ -28,9 +34,12 @@ while IFS= read -r -d '' file; do
   echo "SECRET VIOLATION: keypair-format file outside the gitignored directories: $file"
 done < <(find . "${PRUNE[@]}" -type f \( -name "*keypair*.json" -o -name "id.json" \) -print0)
 
-# 2. 64-byte keypair arrays in text files.
+# 2. 64-byte keypair arrays in text files; an all-zero buffer is not a key.
+ARRAY='\[ *[0-9]{1,3}( *, *[0-9]{1,3}){63} *\]'
+ZEROS='^\[ *0( *, *0){63} *\]$'
 while IFS= read -r file; do
-  line="$(grep -nE '\[ *[0-9]{1,3}( *, *[0-9]{1,3}){63} *\]' "$file" | head -1 | cut -d: -f1)"
+  grep -oE "$ARRAY" "$file" | grep -qvE "$ZEROS" || continue
+  line="$(grep -nE "$ARRAY" "$file" | head -1 | cut -d: -f1)"
   echo "SECRET VIOLATION (redacted): 64-byte keypair array in $file near line $line (contents withheld)"
   status=1
 done < <(grep -rEl '\[ *[0-9]{1,3}( *, *[0-9]{1,3}){63} *\]' \
