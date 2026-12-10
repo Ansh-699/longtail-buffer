@@ -16,7 +16,8 @@
 //!   post-commit action is not atomic with its commit and may be dropped.
 //! * **The fee payer.** The checkpoint account pays every commit out of its
 //!   rollup balance, and a payer down to its rent cannot commit at all
-//!   (`InsufficientFundsForRent`, seen on the local rollup). [`top_up`]
+//!   (`InsufficientFundsForRent`, seen with rollup-kit's counter on a local
+//!   rollup). [`top_up`]
 //!   decides when the keeper sends it lamports from mainnet.
 
 use buffer::{custody::payable, series::SCHEDULE_LEAD, state::*};

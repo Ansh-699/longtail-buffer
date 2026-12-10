@@ -20,7 +20,7 @@ So a new user costs the relayer roughly 0.01 SOL of refundable rent plus two tra
 
 ## Rollup
 
-* The board (6,816 bytes) and each sample crank (256 bytes) are ephemeral accounts paid by the checkpoint account at `(len + 60) * 32` lamports: 220,032 for the board, 10,112 a crank. `InitSingletons` funds one board and 64 cranks; the keeper has to top the checkpoint account up after that (not automated here).
+* The board (6,816 bytes) and each sample crank (256 bytes) are ephemeral accounts paid by the checkpoint account at `(len + 60) * 32` lamports: 220,032 for the board, 10,112 a crank. `InitSingletons` funds one board and 64 cranks. That is not enough to commit: a payer down to its rent cannot (seen with rollup-kit's counter on a local rollup), so `scripts/init.mjs` sends a first top-up of 0.25 SOL and the keeper tops the checkpoint account up whenever its rollup balance falls under 0.05 SOL (`PAYER_MIN_LAMPORTS`, `PAYER_TOPUP_LAMPORTS`).
 * Commits. MagicBlock's first 25 commits per account are free, then 0.001 SOL each (from the plan; not checked). A checkpoint commits each changed user, the series table, the pool and the checkpoint account. The keeper checkpoints at most hourly and only while accounts changed, or at once when a payout is waiting, so a busy day is 24 checkpoints: about 0.072 SOL a day for the three shared accounts once their free commits are used, plus 0.001 per changed user per checkpoint and 0.001 per withdrawal request (the ticket's commit) once that user's 25 are used.
 * The post-commit action (`PayWithdrawal`) is paid from the checkpoint account's action escrow. How that escrow is funded and what an action costs is not known yet.
 
