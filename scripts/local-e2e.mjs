@@ -31,7 +31,7 @@
 // NOT RUN YET: written on 10 Dec 2026 and checked only as a dry run.
 import { writeFileSync } from "node:fs";
 import { generateKeyPairSigner, lamports } from "@solana/kit";
-import { DELEGATION_PROGRAM_ID, topUp, topUpRentPoolPda, transferInstruction } from "rollup-kit-web";
+import { actionEscrowPda, DELEGATION_PROGRAM_ID, topUp, topUpRentPoolPda, transferInstruction } from "rollup-kit-web";
 import { accountBytes, banner, CLUSTERS, createMint, mintTo, options, rpcFor, send } from "rollup-kit-web/scripts";
 
 import {
@@ -44,6 +44,8 @@ import {
   decodeSeriesTable,
   decodeTicket,
   decodeUser,
+  HYDRA_PROGRAM_ID,
+  sampleCrank,
   USDC,
 } from "../clients/buffer/src/index.ts";
 
@@ -114,6 +116,9 @@ const program = await BufferProgram.at(o.program ?? "BufferProgram11111111111111
 const p = program.pdas;
 const [mine, theirs] = await Promise.all([program.user(user.address), program.user(lp.address)]);
 
+/** What the local rollup measured, printed at the end and written to --out. */
+const measured = {};
+const lamportsOn = async (rpc, account) => (await accountBytes(rpc, account))?.lamports ?? 0n;
 const read = async (rpc, account, decode) => {
   const a = await accountBytes(rpc, account);
   return a ? { owner: a.owner, lamports: a.lamports, ...decode(a.data) } : null;
@@ -173,6 +178,7 @@ await step("TopUp the fee payer (checkpoint account)", l1, [await topUp(admin.ad
 if (o.send) {
   const funded = await until("the top-up in the rollup", async () => (await accountBytes(er, p.checkpoint))?.lamports >= payerBefore + float);
   check("the top-up reached the fee payer in the rollup", !funded.timedOut, `${float} lamports in ${funded.ms} ms`);
+  measured.topUpMs = funded.ms;
 }
 
 // ---- 3. Accounts and deposits on mainnet; the user and ticket are delegated.
@@ -187,13 +193,17 @@ if (o.send) {
 }
 
 // ---- 4. The rollup: the ephemeral board, a price, pool capital, a series, a quote.
+const payerBeforeBoard = o.send ? await lamportsOn(er, p.checkpoint) : 0n;
 await step("InitBoard (ephemeral)", er, [program.initBoard({ keeper: keeper.address })], keeper);
 if (o.send) {
+  measured.boardRent = payerBeforeBoard - (await lamportsOn(er, p.checkpoint));
   check("the board exists in the rollup", (await accountBytes(er, p.board))?.owner === program.program);
   check("the board does not exist on L1", (await accountBytes(l1, p.board)) === null);
 }
 await step("PostPrice + LpDeposit 1000", er, [await priceNow(PRICE), await program.lpDeposit({ owner: lp.address, amount: 1_000n * USDC })], reporter, [lp]);
-const buyWindow = fixing ? 90n : 600n;
+// Long enough for steps 4 to 6; with --crank or --fixing the window opens
+// soon after, and the crank may be scheduled a minute before it does.
+const buyWindow = fixing ? 90n : crank ? 30n : 600n;
 const expiry = now() + BigInt(CONSTANTS.FIXING_WINDOW) + buyWindow;
 await step(
   "ListSeries",
@@ -234,43 +244,90 @@ if (o.send) {
   check("the exit paid the notional back", after?.positions[0].state === CONSTANTS.POSITION_EMPTY && after?.cash === deposit, `cash ${after?.cash}`);
 }
 
-// ---- 7. Optional: a second position through the whole fixing.
+// ---- 7. The fixing window. `--crank` schedules Hydra's crank and requires
+// it to sample on its own: the script sends no Sample, it only keeps the
+// board price fresh. `--fixing` takes a second position through the whole
+// fixing (about 32 minutes), sampled by the crank with `--crank` and by the
+// script without it.
 let settledCash = deposit;
-if (fixing) {
-  await step("Buy for the fixing", er, await buy(), reporter, [user]);
-  const table = o.send ? await read(er, p.series, decodeSeriesTable) : null;
-  const seriesId = table ? table.series[SLOT].id : 1;
-  if (crank) await step("ScheduleSample (Hydra crank)", er, [await program.scheduleSample({ keeper: keeper.address, slot: SLOT, seriesId })], keeper);
-  if (o.send) {
-    const opens = Number(expiry) - CONSTANTS.FIXING_WINDOW;
-    await wait(Math.max(0, opens - Number(now()) + 1) * 1000);
-    let crankSampled = false;
-    for (let i = 0; i < CONSTANTS.MIN_SAMPLES + 3; i++) {
-      // The board price must be fresh for every sample, crank or not.
-      await step("PostPrice", er, [await priceNow(PRICE + 1n * USDC)], reporter);
-      const board = await read(er, p.board, decodeBoard);
-      if ((board?.quotes[SLOT].fixN ?? 0) >= CONSTANTS.MIN_SAMPLES) break;
-      if (crank && i === 4 && (board?.quotes[SLOT].fixN ?? 0) > 0) crankSampled = true;
-      const skipped = await refusal(step(`Sample ${i + 1}`, er, [await priceNow(PRICE + 1n * USDC), program.sample({ slot: SLOT })], reporter));
-      if (skipped !== null) console.log(`      sample ${i + 1} skipped (error ${skipped}: the crank may have sampled)`);
-      await wait(CONSTANTS.SAMPLE_SPACING * 1000 + 200);
+const FIXING_PRICE = PRICE + 1n * USDC;
+/** Posts a fresh price every 2 s until stopped, quietly: what the reporter does. */
+function keepPosting(price) {
+  let running = true;
+  const loop = (async () => {
+    while (running) {
+      await send(o, er, "PostPrice", [await priceNow(price)], reporter, [], () => {}).catch(() => {});
+      await wait(2_000);
     }
-    if (crank) console.log(`      the Hydra crank ${crankSampled ? "did" : "did NOT"} sample by itself (informational)`);
-    await wait(Math.max(0, Number(expiry) - Number(now()) + 2) * 1000);
+  })();
+  return async () => {
+    running = false;
+    await loop;
+  };
+}
+const fixN = async () => (await read(er, p.board, decodeBoard))?.quotes[SLOT].fixN ?? 0;
+if (crank || fixing) {
+  if (fixing) await step("Buy for the fixing", er, await buy(), reporter, [user]);
+  const seriesId = o.send ? (await read(er, p.series, decodeSeriesTable)).series[SLOT].id : 1;
+  const opens = Number(expiry) - CONSTANTS.FIXING_WINDOW;
+  let stopPosting = null;
+  if (crank) {
+    // Accepted from a minute before the window opens.
+    if (o.send) await wait(Math.max(0, opens - CONSTANTS.SCHEDULE_LEAD - Number(now()) + 1) * 1000);
+    const crankAddress = await sampleCrank(p.checkpoint, SLOT, seriesId);
+    const sponsorBefore = o.send ? await lamportsOn(er, p.checkpoint) : 0n;
+    await step("ScheduleSample (Hydra crank, 180 runs every 200 slots)", er, [await program.scheduleSample({ keeper: keeper.address, slot: SLOT, seriesId })], keeper);
+    if (o.send) {
+      const account = await accountBytes(er, crankAddress);
+      check("the crank exists in the rollup, owned by Hydra", account?.owner === HYDRA_PROGRAM_ID, `${account?.data.length} bytes`);
+      measured.crankRent = sponsorBefore - (await lamportsOn(er, p.checkpoint));
+      measured.crankBytes = account?.data.length;
+      stopPosting = keepPosting(FIXING_PRICE);
+    }
   }
-  await step("Finalize", er, [program.finalize({ slot: SLOT })], keeper);
-  await step("SettlePosition", er, [await program.settlePosition({ owner: user.address, index: 0 })], keeper);
   if (o.send) {
-    const board = await read(er, p.board, decodeBoard);
-    check("the fixing is the average of the samples", board?.quotes[SLOT].settlePrice === PRICE + 1n * USDC, `${board?.quotes[SLOT].settlePrice}`);
-    // Struck at 150, fixed at 151: the holder gains 1/150 of the notional.
-    settledCash = deposit + (notional * 1n * USDC) / PRICE;
-    const after = await read(er, mine.user, decodeUser);
-    check("settlement paid the payoff at the fixing", after?.cash === settledCash, `cash ${after?.cash}`);
+    await wait(Math.max(0, opens - Number(now()) + 1) * 1000);
+    const slot0 = await er.getSlot().send();
+    const opened = Date.now();
+    if (crank) {
+      const three = await until("three crank samples", async () => (await fixN()) >= 3, 120_000);
+      check("Hydra's crank sampled the fixing three times on its own", !three.timedOut, `${await fixN()} samples ${three.ms} ms after the window opened`);
+      const slot1 = await er.getSlot().send();
+      measured.rollupSlotMs = Math.round((Date.now() - opened) / Number(slot1 - slot0));
+      const board = await read(er, p.board, decodeBoard);
+      check("its samples are the posted price", board?.quotes[SLOT].fixSum === FIXING_PRICE * BigInt(board?.quotes[SLOT].fixN ?? 0), `sum ${board?.quotes[SLOT].fixSum}`);
+    }
+    if (fixing && crank) {
+      const all = await until("the crank's samples", async () => (await fixN()) >= CONSTANTS.MIN_SAMPLES, (CONSTANTS.FIXING_WINDOW - 60) * 1000);
+      check(`the crank alone took the ${CONSTANTS.MIN_SAMPLES} samples a fixing needs`, !all.timedOut, `${await fixN()} samples in ${Math.round((Date.now() - opened) / 1000)} s`);
+    } else if (fixing) {
+      // One post and one sample a transaction, 10 s apart.
+      for (let i = 1; (await fixN()) < CONSTANTS.MIN_SAMPLES && Number(now()) < Number(expiry); i++) {
+        const refused = await refusal(step(`Sample ${i}`, er, [await priceNow(FIXING_PRICE), program.sample({ slot: SLOT })], reporter));
+        if (refused !== null) console.log(`      sample ${i} refused (error ${refused})`);
+        await wait(CONSTANTS.SAMPLE_SPACING * 1000 + 200);
+      }
+      check(`the script took the ${CONSTANTS.MIN_SAMPLES} samples a fixing needs`, (await fixN()) >= CONSTANTS.MIN_SAMPLES, `${await fixN()} samples`);
+    }
+    if (stopPosting) await stopPosting();
+    if (fixing) await wait(Math.max(0, Number(expiry) - Number(now()) + 2) * 1000);
+  }
+  if (fixing) {
+    await step("Finalize", er, [program.finalize({ slot: SLOT })], keeper);
+    await step("SettlePosition", er, [await program.settlePosition({ owner: user.address, index: 0 })], keeper);
+    if (o.send) {
+      const board = await read(er, p.board, decodeBoard);
+      check("the fixing is the average of the samples", board?.quotes[SLOT].settlePrice === FIXING_PRICE, `${board?.quotes[SLOT].settlePrice} from ${board?.quotes[SLOT].fixN} samples`);
+      // Struck at 150, fixed at 151: the holder gains 1/150 of the notional.
+      settledCash = deposit + (notional * 1n * USDC) / PRICE;
+      const after = await read(er, mine.user, decodeUser);
+      check("settlement paid the payoff at the fixing", after?.cash === settledCash, `cash ${after?.cash}`);
+    }
   }
 }
 
 // ---- 8. Checkpoint: user state reaches mainnet as one instant.
+let payerBeforeCheckpoint = o.send ? await lamportsOn(er, p.checkpoint) : 0n;
 await step("BeginCheckpoint", er, [program.beginCheckpoint({ keeper: keeper.address })], keeper);
 for (const who of [user, lp]) await step("CheckpointUser", er, [await program.checkpointUser({ owner: who.address })], keeper);
 await step("FinishCheckpoint (commits series, pool, checkpoint)", er, [await program.finishCheckpoint({ keeper: keeper.address })], keeper);
@@ -278,28 +335,78 @@ if (o.send) {
   const rollupId = (await read(er, p.checkpoint, decodeCheckpoint))?.completeId;
   const landed = await until("the checkpoint on L1", async () => (await read(l1, p.checkpoint, decodeCheckpoint))?.completeId === rollupId && rollupId > 0n);
   check("the checkpoint landed on L1", !landed.timedOut, `id ${rollupId} in ${landed.ms} ms`);
+  measured.checkpointLandsMs = landed.ms;
   const pool = await read(l1, p.pool, decodePool);
   check("L1's pool shows the provider's capital and the fee it paid", pool?.escrow === 0n && pool?.shares > 0n, `cash ${pool?.cash}`);
   const record = await read(l1, mine.user, decodeUser);
   check("L1's copy of the user carries the checkpoint", record?.ckptId === rollupId && record?.ckptLimit === settledCash, `limit ${record?.ckptLimit}`);
+  await wait(1_000);
+  measured.checkpointTwoUsers = payerBeforeCheckpoint - (await lamportsOn(er, p.checkpoint));
 }
 
-// ---- 9. Withdraw: the ticket is committed with PayWithdrawal as its action.
+// ---- 9. Withdraw. A user's first request of a checkpoint period commits
+// the ticket with PayWithdrawal as its action; the checkpoint account pays.
 const ata = await program.token(user.address);
 const usdcBefore = o.send ? await tokenBalance(ata) : 0n;
-await step(`RequestWithdrawal ${settledCash} atoms`, er, [await program.requestWithdrawal({ owner: user.address, amount: settledCash })], user);
+const first = 100n * USDC;
+const escrow = await actionEscrowPda(p.checkpoint);
+const payerBeforeWithdrawal = o.send ? await lamportsOn(er, p.checkpoint) : 0n;
+const escrowBefore = o.send ? await lamportsOn(l1, escrow) : 0n;
+await step(`RequestWithdrawal ${first} atoms (first of the period: commit + action)`, er, [await program.requestWithdrawal({ owner: user.address, amount: first })], user);
 let actionRan = false;
 if (o.send) {
-  const ticket = await until("the ticket on L1", async () => (await read(l1, mine.ticket, decodeTicket))?.requestedTotal === settledCash);
+  const ticket = await until("the ticket on L1", async () => (await read(l1, mine.ticket, decodeTicket))?.requestedTotal === first);
   check("the ticket was committed to L1", !ticket.timedOut, `${ticket.ms} ms`);
-  const paid = await until("the PayWithdrawal action", async () => (await tokenBalance(ata)) === usdcBefore + settledCash, 30_000);
+  measured.withdrawalCommitLandsMs = ticket.ms;
+  const paid = await until("the PayWithdrawal action", async () => (await tokenBalance(ata)) === usdcBefore + first, 30_000);
   actionRan = !paid.timedOut;
   check("the post-commit action paid the user on L1", actionRan, actionRan ? `${paid.ms} ms after the ticket` : "not yet: the manual retry below must pay");
+  await wait(1_000);
+  measured.withdrawalCommitWithAction = payerBeforeWithdrawal - (await lamportsOn(er, p.checkpoint));
+  measured.actionEscrowSpent = escrowBefore - (await lamportsOn(l1, escrow));
+  console.log(`      the commit and its action cost the checkpoint account ${measured.withdrawalCommitWithAction} lamports in the rollup; the action escrow on L1 changed by ${-measured.actionEscrowSpent}`);
+}
+// The retry of the action by hand: anyone may send it; it pays what is owed and nothing twice.
+await step("PayWithdrawal by hand (the retry path)", l1, [await program.payWithdrawal({ owner: user.address })], admin);
+if (o.send) {
+  const receipt = await read(l1, mine.receipt, decodeReceipt);
+  check("the retry paid nothing twice", (await tokenBalance(ata)) === usdcBefore + first && receipt?.paidTotal === first, `paid ${receipt?.paidTotal}`);
 }
 
-// ---- 10. The retry of the action by hand: anyone may send it, it pays
-// what is owed and nothing twice.
-await step("PayWithdrawal by hand (the retry path)", l1, [await program.payWithdrawal({ owner: user.address })], admin);
+// ---- 10. The rest in the same period: six more requests, one of them for
+// one atom at a time. None commits; the checkpoint account pays nothing.
+const burst = 5n;
+const rest = settledCash - first;
+const payerBeforeBurst = o.send ? await lamportsOn(er, p.checkpoint) : 0n;
+await step(`RequestWithdrawal ${rest - burst} atoms (same period: no commit)`, er, [await program.requestWithdrawal({ owner: user.address, amount: rest - burst })], user);
+for (let i = 0n; i < burst; i++) {
+  await step("RequestWithdrawal 1 atom (same period: no commit)", er, [await program.requestWithdrawal({ owner: user.address, amount: 1n })], user);
+}
+if (o.send) {
+  await wait(3_000);
+  const spent = payerBeforeBurst - (await lamportsOn(er, p.checkpoint));
+  check("six more requests in the period cost the checkpoint account nothing", spent === 0n, `${spent} lamports`);
+  check("and committed nothing: L1's ticket still shows the first request", (await read(l1, mine.ticket, decodeTicket))?.requestedTotal === first);
+  const account = await read(er, mine.user, decodeUser);
+  const waiting = CONSTANTS.USER_DIRTY | CONSTANTS.USER_TICKET_AHEAD;
+  check("they were debited at once and wait for the next checkpoint", account?.cash === 0n && (account?.flags & waiting) === waiting, `cash ${account?.cash}, flags ${account?.flags}`);
+}
+
+// ---- 11. The next checkpoint commits the record and the ticket with it;
+// then anyone's PayWithdrawal (the keeper's payout pass) pays the rest.
+payerBeforeCheckpoint = o.send ? await lamportsOn(er, p.checkpoint) : 0n;
+await step("BeginCheckpoint", er, [program.beginCheckpoint({ keeper: keeper.address })], keeper);
+await step("CheckpointUser (commits the record and the ticket)", er, [await program.checkpointUser({ owner: user.address })], keeper);
+await step("FinishCheckpoint", er, [await program.finishCheckpoint({ keeper: keeper.address })], keeper);
+if (o.send) {
+  const rollupId = (await read(er, p.checkpoint, decodeCheckpoint))?.completeId;
+  const landed = await until("the second checkpoint on L1", async () => (await read(l1, p.checkpoint, decodeCheckpoint))?.completeId === rollupId);
+  const ticket = await until("the ticket on L1", async () => (await read(l1, mine.ticket, decodeTicket))?.requestedTotal === settledCash);
+  check("the checkpoint carried the waiting requests to L1's ticket", !landed.timedOut && !ticket.timedOut, `${settledCash} atoms in ${Math.max(landed.ms, ticket.ms)} ms`);
+  await wait(1_000);
+  measured.checkpointUserWithTicket = payerBeforeCheckpoint - (await lamportsOn(er, p.checkpoint));
+}
+await step("PayWithdrawal (anyone: pays the rest)", l1, [await program.payWithdrawal({ owner: user.address })], admin);
 if (o.send) {
   check("the user holds every USDC back on L1", (await tokenBalance(ata)) === usdcBefore + settledCash, `${await tokenBalance(ata)}`);
   await step("PayWithdrawal by hand, again", l1, [await program.payWithdrawal({ owner: user.address })], admin);
@@ -315,6 +422,8 @@ if (!o.send) {
   process.exit(0);
 }
 const failed = results.filter((x) => !x.pass);
-if (o.out) writeFileSync(o.out, JSON.stringify({ l1: o.l1, er: o.er, program: program.program, fixing, crank, actionRan, steps, results }, null, 2));
+const plain = JSON.parse(JSON.stringify(measured, (_, v) => (typeof v === "bigint" ? Number(v) : v)));
+console.log(`\nmeasured on the local rollup (lamports and ms): ${JSON.stringify(plain)}`);
+if (o.out) writeFileSync(o.out, JSON.stringify({ l1: o.l1, er: o.er, program: program.program, fixing, crank, actionRan, measured: plain, steps, results }, null, 2));
 console.log(`\n${results.length - failed.length} of ${results.length} checks passed`);
 process.exit(failed.length ? 1 : 0);
