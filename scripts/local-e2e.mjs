@@ -97,7 +97,8 @@ async function step(name, rpc, instructions, payer, extra = []) {
 const refusal = (promise) =>
   promise.then(
     () => null,
-    (error) => Number(/"Custom":(\d+)/.exec(String(error.message))?.[1] ?? -1),
+    // The RPC hands the code back as a bigint, which the send helper prints quoted.
+    (error) => Number(/"Custom":"?(\d+)/.exec(String(error.message))?.[1] ?? -1),
   );
 
 // ---- wallets: all fresh. The admin is also the test USDC's mint authority.
@@ -122,8 +123,20 @@ const tokenBalance = async (account) => {
   return a ? new DataView(a.data.buffer, a.data.byteOffset).getBigUint64(64, true) : null;
 };
 const settings = { protocolFeeBps: 10, exitSpreadBps: 50, utilMaxBps: 8_000, withdrawFee: 0n, redeemDelayS: 60 };
-const priceNow = (price) =>
-  program.postPrice({ reporter: reporter.address, asset: SOL, price, confidence: 0n, publishTime: now() - 1n, volBps: 8_000, fwdBps: 0 });
+// The program refuses a post whose publish time is not after the last one
+// (StalePost), and the rollup lands transactions milliseconds apart, so two
+// posts in one second collide (seen on the local rollup, 10 Dec 2026). Like
+// the reporter, post only a newer reading: wait for the next second.
+let lastPublish = 0n;
+async function priceNow(price) {
+  let publishTime = now() - 1n;
+  while (o.send && publishTime <= lastPublish) {
+    await wait(100);
+    publishTime = now() - 1n;
+  }
+  lastPublish = publishTime;
+  return program.postPrice({ reporter: reporter.address, asset: SOL, price, confidence: 0n, publishTime, volBps: 8_000, fwdBps: 0 });
+}
 const PRICE = 150n * USDC;
 
 // ---- 1. Mainnet setup: config, roles, one asset, the delegated singletons.
@@ -179,7 +192,7 @@ if (o.send) {
   check("the board exists in the rollup", (await accountBytes(er, p.board))?.owner === program.program);
   check("the board does not exist on L1", (await accountBytes(l1, p.board)) === null);
 }
-await step("PostPrice + LpDeposit 1000", er, [priceNow(PRICE), await program.lpDeposit({ owner: lp.address, amount: 1_000n * USDC })], reporter, [lp]);
+await step("PostPrice + LpDeposit 1000", er, [await priceNow(PRICE), await program.lpDeposit({ owner: lp.address, amount: 1_000n * USDC })], reporter, [lp]);
 const buyWindow = fixing ? 90n : 600n;
 const expiry = now() + BigInt(CONSTANTS.FIXING_WINDOW) + buyWindow;
 await step(
@@ -193,7 +206,7 @@ await step("PostQuotes", er, [quote()], reporter);
 
 // ---- 5. One refusal: a buyer asking for more cap than is quoted.
 const notional = 100n * USDC;
-const greedy = async () => [priceNow(PRICE), quote(), await program.buy({ owner: user.address, slot: SLOT, tier: TIER, notional, minCapBps: CAP_BPS + 10 })];
+const greedy = async () => [await priceNow(PRICE), quote(), await program.buy({ owner: user.address, slot: SLOT, tier: TIER, notional, minCapBps: CAP_BPS + 10 })];
 if (o.send) {
   const before = await read(er, mine.user, decodeUser);
   const code = await refusal(step("Buy above the quoted cap (must be refused)", er, await greedy(), reporter, [user]));
@@ -205,7 +218,7 @@ if (o.send) {
 }
 
 // ---- 6. Buy, then exit early at the notional.
-const buy = async () => [priceNow(PRICE), quote(), await program.buy({ owner: user.address, slot: SLOT, tier: TIER, notional, minCapBps: CAP_BPS })];
+const buy = async () => [await priceNow(PRICE), quote(), await program.buy({ owner: user.address, slot: SLOT, tier: TIER, notional, minCapBps: CAP_BPS })];
 await step("Buy 100 USDC, 10% buffer", er, await buy(), reporter, [user]);
 if (o.send) {
   const position = (await read(er, mine.user, decodeUser))?.positions[0];
@@ -215,7 +228,7 @@ if (o.send) {
   check("nothing reached L1 yet (no commit)", (await read(l1, mine.user, decodeUser))?.positions[0].state === CONSTANTS.POSITION_EMPTY);
 }
 await step("RequestExit (min 99 USDC)", er, [await program.requestExit({ owner: user.address, index: 0, minOut: 99n * USDC })], user);
-await step("FillExit at 100 USDC", er, [priceNow(PRICE), await program.fillExit({ reporter: reporter.address, owner: user.address, index: 0, value: notional })], reporter);
+await step("FillExit at 100 USDC", er, [await priceNow(PRICE), await program.fillExit({ reporter: reporter.address, owner: user.address, index: 0, value: notional })], reporter);
 if (o.send) {
   const after = await read(er, mine.user, decodeUser);
   check("the exit paid the notional back", after?.positions[0].state === CONSTANTS.POSITION_EMPTY && after?.cash === deposit, `cash ${after?.cash}`);
@@ -234,11 +247,11 @@ if (fixing) {
     let crankSampled = false;
     for (let i = 0; i < CONSTANTS.MIN_SAMPLES + 3; i++) {
       // The board price must be fresh for every sample, crank or not.
-      await step("PostPrice", er, [priceNow(PRICE + 1n * USDC)], reporter);
+      await step("PostPrice", er, [await priceNow(PRICE + 1n * USDC)], reporter);
       const board = await read(er, p.board, decodeBoard);
       if ((board?.quotes[SLOT].fixN ?? 0) >= CONSTANTS.MIN_SAMPLES) break;
       if (crank && i === 4 && (board?.quotes[SLOT].fixN ?? 0) > 0) crankSampled = true;
-      const skipped = await refusal(step(`Sample ${i + 1}`, er, [priceNow(PRICE + 1n * USDC), program.sample({ slot: SLOT })], reporter));
+      const skipped = await refusal(step(`Sample ${i + 1}`, er, [await priceNow(PRICE + 1n * USDC), program.sample({ slot: SLOT })], reporter));
       if (skipped !== null) console.log(`      sample ${i + 1} skipped (error ${skipped}: the crank may have sampled)`);
       await wait(CONSTANTS.SAMPLE_SPACING * 1000 + 200);
     }
