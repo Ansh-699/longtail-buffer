@@ -5,7 +5,7 @@ import Link from "next/link";
 
 import { unpaid } from "@/clients/buffer/src/index.ts";
 import { useAccount } from "@/components/app-providers.tsx";
-import { ActivityLog, Card, Shell, cashOf } from "@/components/ui.tsx";
+import { ActivityLog, Attribution, Card, Shell, cashOf } from "@/components/ui.tsx";
 import { BUFFER_CONFIG } from "@/features/buffer/config.ts";
 import { exitFloor, parseUsd, pct, positionView, usd, type PositionView } from "@/features/buffer/model.ts";
 import { useActions, useBase, useNow, useRollup } from "@/features/buffer/use-buffer.ts";
@@ -89,6 +89,7 @@ export default function Positions() {
                 </button>
               </div>
             )}
+            <Attribution />
           </Card>
         );
       })}

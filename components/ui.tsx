@@ -65,10 +65,40 @@ export function Shell({ children, cash }: { children: React.ReactNode; cash?: bi
         {children}
       </main>
       <footer>
-        <span>Prices and volatility: Powered by CoinGecko</span>
+        <Attribution />
         <span>Devnet preview. Not an offer of any financial product.</span>
       </footer>
     </>
+  );
+}
+
+/** The CoinGecko API page and the GeckoTerminal site, as the attribution links them. */
+export const COINGECKO_API_URL = "https://www.coingecko.com/en/api";
+export const GECKOTERMINAL_URL = "https://www.geckoterminal.com";
+
+/**
+ * Where the market data comes from, on every page (in the footer) and on
+ * every card or chart that shows it. Prices can come from CoinGecko's
+ * onchain (GeckoTerminal) endpoints when the service cross-checks them, so
+ * both lines are shown unless `onchain` is false.
+ * `features/buffer/attribution.test.ts` fails if a page that shows the data
+ * lacks it.
+ */
+export function Attribution({ onchain = true }: { onchain?: boolean }) {
+  return (
+    <p className="attribution">
+      <a href={COINGECKO_API_URL} target="_blank" rel="noreferrer">
+        Data by CoinGecko API
+      </a>
+      {onchain && (
+        <>
+          {" · "}
+          <a href={GECKOTERMINAL_URL} target="_blank" rel="noreferrer">
+            On-chain data provided by GeckoTerminal
+          </a>
+        </>
+      )}
+    </p>
   );
 }
 

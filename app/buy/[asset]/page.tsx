@@ -5,7 +5,7 @@ import Link from "next/link";
 
 import { CONSTANTS } from "@/clients/buffer/src/index.ts";
 import { useAccount } from "@/components/app-providers.tsx";
-import { ActivityLog, Card, Choice, Shell, Sparkline, cashOf } from "@/components/ui.tsx";
+import { ActivityLog, Attribution, Card, Choice, Shell, Sparkline, cashOf } from "@/components/ui.tsx";
 import { assetBySymbol } from "@/features/buffer/config.ts";
 import { DAY, buyable, listingFor, minCap, offer, outcomes, parseUsd, payoffCurve, pct, usd } from "@/features/buffer/model.ts";
 import { useActions, useBase, useNow, useRollup } from "@/features/buffer/use-buffer.ts";
@@ -109,6 +109,7 @@ export default function Buy({ params }: { params: Promise<{ asset: string }> }) 
           </strong>
         </div>
         <Sparkline points={chart} />
+        <Attribution />
         <Choice
           label="Term"
           value={term}

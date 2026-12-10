@@ -18,6 +18,9 @@
     "typecheck": "tsc --noEmit",
     "dev": "next dev",
     "build": "next build",
+    "start": "next start",
+    "check:attribution": "node scripts/check-attribution.mjs",
+    "check:bundle": "bash scripts/check-bundle.sh",
     "dry:init": "node scripts/init.mjs",
     "dry:e2e": "node scripts/devnet-e2e.mjs",
     "dry:local-e2e": "node scripts/local-e2e.mjs"

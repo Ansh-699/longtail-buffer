@@ -1,7 +1,7 @@
 "use client";
 
 import { CONSTANTS, poolNav } from "@/clients/buffer/src/index.ts";
-import { Card, Shell } from "@/components/ui.tsx";
+import { Attribution, Card, Shell } from "@/components/ui.tsx";
 import { BUFFER_CONFIG } from "@/features/buffer/config.ts";
 import { DAY, pct, usd } from "@/features/buffer/model.ts";
 import { useNow, usePolled, useRollup } from "@/features/buffer/use-buffer.ts";
@@ -50,7 +50,8 @@ export default function Status() {
             })}
           </tbody>
         </table>
-        <p className="muted">A price older than {CONSTANTS.MAX_PRICE_AGE} seconds cannot be bought on. Powered by CoinGecko.</p>
+        <p className="muted">A price older than {CONSTANTS.MAX_PRICE_AGE} seconds cannot be bought on.</p>
+        <Attribution />
       </Card>
       <Card title="Series" wide>
         <table>
@@ -92,6 +93,7 @@ export default function Status() {
             )}
           </tbody>
         </table>
+        <Attribution />
       </Card>
       <Card title="Pool">
         <div className="row">
@@ -106,10 +108,12 @@ export default function Status() {
           <span className="muted">Mark age</span>
           <span className="num">{board && board.markTime > 0n ? `${now - Number(board.markTime)} s` : "-"}</span>
         </div>
+        <Attribution />
       </Card>
       {service.data && (
         <Card title="Service" wide>
           <pre style={{ margin: 0, overflow: "auto", fontSize: "0.8rem" }}>{JSON.stringify(service.data, null, 2)}</pre>
+          <Attribution />
         </Card>
       )}
     </Shell>

@@ -4,7 +4,7 @@ import { useState } from "react";
 
 import { poolNav } from "@/clients/buffer/src/index.ts";
 import { useAccount } from "@/components/app-providers.tsx";
-import { ActivityLog, Card, Shell, cashOf } from "@/components/ui.tsx";
+import { ActivityLog, Attribution, Card, Shell, cashOf } from "@/components/ui.tsx";
 import { parseUsd, pct, usd } from "@/features/buffer/model.ts";
 import { useActions, useBase, useNow, useRollup } from "@/features/buffer/use-buffer.ts";
 
@@ -54,6 +54,7 @@ export default function Earn() {
           <span className="muted">Your share</span>
           <strong className="num">${usd(mine)}</strong>
         </div>
+        <Attribution />
       </Card>
       {account.authenticated && (
         <Card title="Add or take out">

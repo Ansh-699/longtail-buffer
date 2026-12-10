@@ -18,5 +18,5 @@ export async function GET(_request: Request, { params }: { params: Promise<{ ass
   if (!response.ok) return json({ error: "No chart right now.", points: [] }, 502);
   const body = (await response.json()) as { prices?: [number, number][] };
   const points = (body.prices ?? []).filter(([, price]) => Number.isFinite(price) && price > 0);
-  return json({ asset: asset.symbol, points, attribution: "Powered by CoinGecko" }, 200, { "cache-control": "public, max-age=60, s-maxage=60" });
+  return json({ asset: asset.symbol, points, attribution: "Data by CoinGecko API (https://www.coingecko.com/en/api)" }, 200, { "cache-control": "public, max-age=60, s-maxage=60" });
 }

@@ -4,7 +4,7 @@ import Link from "next/link";
 
 import { CONSTANTS } from "@/clients/buffer/src/index.ts";
 import { useAccount } from "@/components/app-providers.tsx";
-import { Card, Shell, cashOf } from "@/components/ui.tsx";
+import { Attribution, Card, Shell, cashOf } from "@/components/ui.tsx";
 import { BUFFER_CONFIG } from "@/features/buffer/config.ts";
 import { buyable, pct, usd } from "@/features/buffer/model.ts";
 import { useBase, useNow, useRollup } from "@/features/buffer/use-buffer.ts";
@@ -42,6 +42,7 @@ export default function Home() {
               <Link href={`/buy/${asset.symbol}`}>
                 <button className="big">Buy {asset.symbol} with a buffer</button>
               </Link>
+              <Attribution />
             </Card>
           );
         })}

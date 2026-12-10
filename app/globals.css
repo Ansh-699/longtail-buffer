@@ -92,3 +92,5 @@ th, td { text-align: left; padding: 0.45rem 0.5rem; border-bottom: 1px solid var
 th { color: var(--muted); font-weight: 500; }
 .prose { max-width: 40rem; display: grid; gap: 0.9rem; }
 .prose p, .prose ul { margin: 0; }
+.attribution { margin: 0; font-size: 0.8rem; color: var(--muted); }
+.attribution a { color: inherit; }
