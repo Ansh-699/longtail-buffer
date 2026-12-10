@@ -33,7 +33,8 @@
     "NotionalTooSmall": 28700,
     "PoolCash": 28701,
     "SampleTooSoon": 28702,
-    "OutsideWindow": 28703
+    "OutsideWindow": 28703,
+    "RedeemExpired": 28704
   },
   "opcodes": {
     "INIT_CONFIG": 0,
@@ -82,6 +83,7 @@
     "SAMPLE_SPACING": 10,
     "MIN_SAMPLES": 108,
     "FALLBACK_AFTER": 86400,
+    "REDEEM_WINDOW": 86400,
     "SCHEDULE_LEAD": 60,
     "MAX_QUOTES_PER_POST": 32,
     "MAX_FWD_BPS": 4000,

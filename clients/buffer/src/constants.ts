@@ -58,6 +58,8 @@ export const CONSTANTS = {
   MIN_SAMPLES: 108,
   /** A series still short of samples this long after expiry returns principal. */
   FALLBACK_AFTER: 86_400,
+  /** A pool redemption request can be completed for this long once its delay has passed, then lapses. */
+  REDEEM_WINDOW: 86_400,
   SCHEDULE_LEAD: 60,
   MAX_QUOTES_PER_POST: 32,
   MAX_FWD_BPS: 4_000,

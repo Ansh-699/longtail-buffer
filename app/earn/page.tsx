@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 
-import { poolNav } from "@/clients/buffer/src/index.ts";
+import { CONSTANTS, poolNav } from "@/clients/buffer/src/index.ts";
 import { useAccount } from "@/components/app-providers.tsx";
 import { ActivityLog, Attribution, Card, Shell, cashOf } from "@/components/ui.tsx";
 import { parseUsd, pct, usd } from "@/features/buffer/model.ts";
@@ -25,7 +25,10 @@ export default function Earn() {
   const user = rollup?.user ?? null;
   const mine = nav && user ? (user.lpShares * nav.sharePrice) / 1_000_000n : 0n;
   const delay = base?.config?.redeemDelayS ?? 0;
-  const redeemAt = user && user.lpRedeemShares > 0n ? Number(user.lpRedeemAt) + delay : null;
+  const asked = user && user.lpRedeemShares > 0n ? Number(user.lpRedeemAt) + delay : null;
+  // A request lapses REDEEM_WINDOW after it is ready; then it is as if none was made.
+  const lapsed = asked !== null && now >= asked + CONSTANTS.REDEEM_WINDOW;
+  const redeemAt = lapsed ? null : asked;
   const amount = parseUsd(deposit);
 
   return (
@@ -65,6 +68,7 @@ export default function Earn() {
           <button disabled={amount === null || amount <= 0n || cash === null || amount > cash || actions.busy} onClick={() => amount !== null && void actions.lpDeposit(amount)}>
             Add to the pool
           </button>
+          {lapsed && <p className="muted">Your last request lapsed: it was not completed within a day of being ready.</p>}
           {user && user.lpShares > 0n && redeemAt === null && (
             <button className="quiet" disabled={actions.busy} onClick={() => void actions.lpRequestRedeem(user.lpShares)}>
               Ask to take everything out
@@ -77,8 +81,8 @@ export default function Earn() {
             </button>
           )}
           <p className="muted">
-            Taking money out has a delay of {Math.round(delay / 3600)} hours after you ask, is paid from the pool&apos;s free cash only, and waits while too much
-            of the pool is set aside for open positions.
+            Taking money out has a delay of {Math.round(delay / 3600)} hours after you ask, then can be completed for a day, after which the request lapses and
+            you ask again. It is paid from the pool&apos;s free cash only, and waits while too much of the pool is set aside for open positions.
           </p>
           <ActivityLog log={actions.log} />
         </Card>

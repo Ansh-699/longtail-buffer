@@ -45,6 +45,9 @@ pub enum Error {
     SampleTooSoon = 0x701E,
     /// Outside the fixing window, or the fixing already has its samples.
     OutsideWindow = 0x701F,
+    /// The redemption request lapsed (`REDEEM_WINDOW` after its delay):
+    /// ask again.
+    RedeemExpired = 0x7020,
 }
 
 impl From<Error> for ProgramError {

@@ -138,7 +138,8 @@ pub fn lp_deposit(
 
 /// 19 `LpRequestRedeem` (rollup; the owner): `[owner (s), user (w)]`, data
 /// `shares u64`. Starts the redemption delay; a new request replaces the
-/// old one and restarts it.
+/// old one and restarts it. It can be completed for `REDEEM_WINDOW` after
+/// the delay, then lapses.
 pub fn lp_request_redeem(
     program_id: &Address,
     accounts: &[AccountView],
@@ -162,10 +163,10 @@ pub fn lp_request_redeem(
 }
 
 /// 20 `LpRedeem` (rollup; the owner): `[owner (s), config, user (w),
-/// receipt, ticket, pool (w), board, checkpoint (w)]`. After the delay,
-/// burns the requested shares for their NAV value, paid from the pool's
-/// free cash only and only while what stays locked remains inside the
-/// utilisation limit.
+/// receipt, ticket, pool (w), board, checkpoint (w)]`. After the delay and
+/// before the request lapses, burns the requested shares for their NAV
+/// value, paid from the pool's free cash only and only while what stays
+/// locked remains inside the utilisation limit.
 pub fn lp_redeem(program_id: &Address, accounts: &[AccountView]) -> ProgramResult {
     let [owner, config, user, receipt, ticket, pool, board, checkpoint, ..] = accounts else {
         return Err(ProgramError::NotEnoughAccountKeys);
@@ -191,12 +192,14 @@ pub fn lp_redeem(program_id: &Address, accounts: &[AccountView]) -> ProgramResul
     if shares == 0 {
         return Err(Error::InvalidInstruction.into());
     }
-    if now
-        < account
-            .lp_redeem_at
-            .saturating_add(i64::from(state.redeem_delay_s))
-    {
+    let ready = account
+        .lp_redeem_at
+        .saturating_add(i64::from(state.redeem_delay_s));
+    if now < ready {
         return Err(Error::RedeemLocked.into());
+    }
+    if now >= ready.saturating_add(REDEEM_WINDOW) {
+        return Err(Error::RedeemExpired.into());
     }
     let value = value_of(
         shares,

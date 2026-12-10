@@ -68,6 +68,12 @@ pub const MAX_EXIT_SPREAD_BPS: u16 = 1_000;
 /// 10 USDC.
 pub const MAX_WITHDRAW_FEE: u64 = 10_000_000;
 pub const MAX_REDEEM_DELAY: u32 = 30 * 86_400;
+/// A pool redemption request can be completed for this long once its delay
+/// has passed; then it lapses, and a new request starts the delay again.
+/// The delay keeps a provider from timing its exit on what the pool's value
+/// does not show yet (a mark up to `MAX_MARK_AGE` old, a fixing made but not
+/// yet paid); a request that never lapsed made it a one-time wait.
+pub const REDEEM_WINDOW: i64 = 86_400;
 /// Forward drift a reporter may post, in bps a year either way.
 pub const MAX_FWD_BPS: i32 = 4_000;
 

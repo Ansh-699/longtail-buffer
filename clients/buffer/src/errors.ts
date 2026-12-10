@@ -35,6 +35,7 @@ export const BUFFER_ERRORS: ErrorTable = {
   0x701d: { name: "PoolCash", message: "The pool does not have enough free cash for that right now." },
   0x701e: { name: "SampleTooSoon", message: "The last fixing sample is less than 10 seconds old." },
   0x701f: { name: "OutsideWindow", message: "Outside the fixing window." },
+  0x7020: { name: "RedeemExpired", message: "The redemption request lapsed a day after it was ready: ask again." },
 };
 
 export const ERRORS: ErrorTable = { ...KIT_ERRORS, ...BUFFER_ERRORS };

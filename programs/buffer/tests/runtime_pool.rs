@@ -461,3 +461,44 @@ fn a_donation_adds_to_the_pool_for_no_shares() {
     let pool = world.pool_state();
     assert_eq!((pool.cash, pool.shares), ((POOL + N) as i64, POOL));
 }
+
+/// The delay is there so a provider cannot time its exit on what the
+/// pool's value does not show yet (a pool mark up to two minutes old, a
+/// fixing that is made but not yet paid). A request that never lapsed made
+/// it a one-time wait: ask once, then leave at any moment of one's
+/// choosing, a month later, ahead of a loss the providers who stay take
+/// (before `REDEEM_WINDOW`, a request made 30 days earlier still redeemed).
+#[test]
+fn a_redeem_request_lapses_a_day_after_it_is_ready() {
+    let (mut world, lp, _alice) = setup();
+    let key = lp.pubkey();
+    let shares = world.account(&key).lp_shares;
+
+    // A month later: refused, and nothing moved.
+    world.lp_request_redeem(&lp, USDC).unwrap();
+    world.tick(30 * 24 * HOUR);
+    assert_err(world.lp_redeem(&lp), Error::RedeemExpired);
+    assert_eq!(world.account(&key).lp_shares, shares);
+    assert_eq!(world.cash(&key), 0);
+
+    // From the end of the delay for one window: its first second, and its
+    // last, redeem; the second after the last does not.
+    world.lp_request_redeem(&lp, USDC).unwrap();
+    world.tick(HOUR);
+    world.lp_redeem(&lp).unwrap();
+    world.lp_request_redeem(&lp, USDC).unwrap();
+    world.tick(HOUR + REDEEM_WINDOW - 1);
+    world.lp_redeem(&lp).unwrap();
+    world.lp_request_redeem(&lp, USDC).unwrap();
+    world.tick(HOUR + REDEEM_WINDOW);
+    assert_err(world.lp_redeem(&lp), Error::RedeemExpired);
+    assert_eq!(world.account(&key).lp_shares, shares - 2 * USDC);
+
+    // Asking again starts the delay again.
+    world.lp_request_redeem(&lp, USDC).unwrap();
+    world.tick(HOUR - 1);
+    assert_err(world.lp_redeem(&lp), Error::RedeemLocked);
+    world.tick(1);
+    world.lp_redeem(&lp).unwrap();
+    assert_eq!(world.account(&key).lp_shares, shares - 3 * USDC);
+}

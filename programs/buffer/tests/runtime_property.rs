@@ -583,8 +583,12 @@ impl Walk {
         if shares == 0 {
             return assert_err(sent, Error::InvalidInstruction);
         }
-        if self.now() < account.lp_redeem_at + i64::from(REDEEM_DELAY) {
+        let ready = account.lp_redeem_at + i64::from(REDEEM_DELAY);
+        if self.now() < ready {
             return assert_err(sent, Error::RedeemLocked);
+        }
+        if self.now() >= ready + REDEEM_WINDOW {
+            return assert_err(sent, Error::RedeemExpired);
         }
         if !outcome(sent, &[Error::PoolCash, Error::PoolUtilisation]) {
             return;

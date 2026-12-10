@@ -89,10 +89,11 @@ fn error_name(error: Error) -> &'static str {
         Error::PoolCash => "PoolCash",
         Error::SampleTooSoon => "SampleTooSoon",
         Error::OutsideWindow => "OutsideWindow",
+        Error::RedeemExpired => "RedeemExpired",
     }
 }
 
-const ERRORS: [Error; 32] = [
+const ERRORS: [Error; 33] = [
     Error::InvalidInstruction,
     Error::Unauthorized,
     Error::Paused,
@@ -125,6 +126,7 @@ const ERRORS: [Error; 32] = [
     Error::PoolCash,
     Error::SampleTooSoon,
     Error::OutsideWindow,
+    Error::RedeemExpired,
 ];
 
 const OPCODES: [(&str, u8); 32] = [
@@ -740,6 +742,7 @@ fn build() -> String {
         ("SAMPLE_SPACING", SAMPLE_SPACING.to_string()),
         ("MIN_SAMPLES", MIN_SAMPLES.to_string()),
         ("FALLBACK_AFTER", FALLBACK_AFTER.to_string()),
+        ("REDEEM_WINDOW", REDEEM_WINDOW.to_string()),
         ("SCHEDULE_LEAD", SCHEDULE_LEAD.to_string()),
         ("MAX_QUOTES_PER_POST", MAX_QUOTES_PER_POST.to_string()),
         ("MAX_FWD_BPS", MAX_FWD_BPS.to_string()),
