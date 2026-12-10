@@ -19,6 +19,8 @@ mod backtest;
 mod chain;
 mod hedger;
 mod keeper;
+#[cfg(test)]
+mod live;
 mod market;
 mod quoter;
 mod risk;
