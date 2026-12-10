@@ -883,6 +883,7 @@ fn build() -> String {
         ("pool", pool()),
         ("series", series()),
         ("board", board()),
+        ("programData", world.env.program_data()),
         ("receipt", receipt(&a)),
         ("user", user(&a)),
         ("ticket", ticket(&a)),

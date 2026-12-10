@@ -6,6 +6,9 @@
 //        --keypair <admin.json> --keeper <keeper.json> --reporter <address> --guardian <address> --treasury <address> \
 //        [--payer-float <lamports, default 250000000>]
 //
+// --keypair must be the program's upgrade authority: InitConfig passes the
+// program's ProgramData account and the program accepts no other signer.
+//
 // Never run by anything in this repository. Not yet run against a cluster.
 import { address } from "@solana/kit";
 import { topUp } from "rollup-kit-web";

@@ -23,7 +23,7 @@ Build into `target/e2e`, not `target/deploy`: the LiteSVM tests load `target/dep
 
 ## Start
 
-1. Deploy and initialise: `node scripts/deploy.mjs` prints the commands; `node scripts/init.mjs --send ...` runs the setup.
+1. Deploy and initialise: `node scripts/deploy.mjs` prints the commands; `node scripts/init.mjs --send ...` runs the setup. Deploy with the admin as the upgrade authority: `InitConfig` refuses every other signer (`Unauthorized`), so nobody can init the fresh deploy first. Freeze upgrades only after it.
 2. Fund the keeper and the reporter with a little SOL on both layers. The treasury wallet needs an account (`OpenAccount`) before `CollectFees`.
 3. Fill the environment from `.env.example` (choose `QUOTE_EDGE_BPS` from `docs/backtest.md`) and run `bufferd run`. It creates the board if there is none, and lists nothing until it has a volatility estimate (the first `market_chart` call) and the pool has capital.
 4. `GET /status` shows the CoinGecko budget, each asset's price and volatility, the edge in use (`edgeBps`, from `QUOTE_EDGE_BPS`), the fair cap beside the quoted cap for every open series and tier (`quotes`), the fee payer's rollup balance (`feePayer`), each reporter's state, the hedge book and the last hundred log lines. `GET /healthz` answers 503 once no price post has landed for 30 seconds.

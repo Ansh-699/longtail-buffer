@@ -5,6 +5,7 @@
 
 mod common;
 use common::*;
+use rollup_kit::account::program_data_address;
 
 const DEPOSIT_AMOUNT: u64 = 1_000 * USDC;
 
@@ -78,6 +79,7 @@ fn init_config_runs_once_and_refuses_bad_input() {
                 r(mint),
                 r(TOKEN_PROGRAM),
                 r(SYSTEM),
+                r(world.env.program_data()),
             ],
         )
     };
@@ -94,6 +96,92 @@ fn init_config_runs_once_and_refuses_bad_input() {
     world.env.send_payer(ix).expect("InitConfig");
     assert_eq!(world.config_state().util_max_bps, 8_000);
     assert_err(world.init_config(LOCAL), KitError::AlreadyInitialized);
+}
+
+/// A fresh deploy's config goes to whoever inits first, so only the
+/// program's upgrade authority may: the signer the ProgramData account
+/// names, with that account passed.
+#[test]
+fn only_the_upgrade_authority_inits_the_config() {
+    let mut world = World::bare();
+    let admin = world.env.payer.insecure_clone();
+    let good = world.init_config_ix(LOCAL);
+    let send = |world: &mut World, accounts: Vec<AccountMeta>, signers: &[&Keypair]| {
+        let ix = world.env.ix(good.data.clone(), accounts);
+        world.env.send(ix, signers)
+    };
+
+    // Not the program's ProgramData account: the program account itself,
+    // another program's ProgramData (the right state, the wrong address),
+    // an account of this program.
+    let other = Address::new_from_array([44; 32]);
+    world.env.add_program(other, program_so!("buffer"));
+    for wrong in [ID, program_data_address(&other), MINT] {
+        let mut accounts = good.accounts.clone();
+        accounts[7] = r(wrong);
+        assert_err(
+            send(&mut world, accounts, &[&admin]),
+            KitError::InvalidAccount,
+        );
+    }
+    // The right address, but not the loader's, or not in the ProgramData
+    // state.
+    let program_data = world.env.program_data();
+    let loader = world.env.owner(&program_data).unwrap();
+    world.env.set_owner(program_data, SYSTEM);
+    assert_err(
+        send(&mut world, good.accounts.clone(), &[&admin]),
+        KitError::InvalidAccount,
+    );
+    world.env.set_owner(program_data, loader);
+    let recorded = world.env.data(&program_data);
+    let mut buffer = recorded.clone();
+    buffer[0] = 1;
+    world.env.set_data(program_data, buffer);
+    assert_err(
+        send(&mut world, good.accounts.clone(), &[&admin]),
+        KitError::InvalidAccount,
+    );
+    world.env.set_data(program_data, recorded);
+    // Without the account at all.
+    assert_err(
+        send(&mut world, good.accounts[..7].to_vec(), &[&admin]),
+        ProgramError::NotEnoughAccountKeys,
+    );
+
+    // Someone else signing, the authority not signing, a program whose
+    // upgrades are disabled.
+    let squatter = world.env.funded(Keypair::new());
+    let mut accounts = good.accounts.clone();
+    accounts[0] = ws(squatter.pubkey());
+    assert_err(
+        send(&mut world, accounts, &[&squatter]),
+        KitError::Unauthorized,
+    );
+    let mut accounts = good.accounts.clone();
+    accounts[0] = w(admin.pubkey());
+    assert_err(
+        send(&mut world, accounts, &[&squatter]),
+        ProgramError::MissingRequiredSignature,
+    );
+    world.env.set_upgrade_authority(None);
+    assert_err(
+        send(&mut world, good.accounts.clone(), &[&admin]),
+        KitError::Unauthorized,
+    );
+    assert!(!world.env.exists(&config()) && !world.env.exists(&vault()));
+
+    // The upgrade authority, once set, inits; a new one inherits nothing.
+    world.env.set_upgrade_authority(Some(admin.pubkey()));
+    send(&mut world, good.accounts.clone(), &[&admin]).expect("InitConfig");
+    assert_eq!(world.config_state().admin, admin.pubkey().to_bytes());
+    world.env.set_upgrade_authority(Some(squatter.pubkey()));
+    let mut accounts = good.accounts.clone();
+    accounts[0] = ws(squatter.pubkey());
+    assert_err(
+        send(&mut world, accounts, &[&squatter]),
+        KitError::AlreadyInitialized,
+    );
 }
 
 #[test]

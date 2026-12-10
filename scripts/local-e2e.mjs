@@ -3,14 +3,18 @@
 // step is followed by a check of what mainnet and the rollup show; exit
 // code 1 if any check fails. Refuses any endpoint that is not this machine.
 //
-// Run with a throwaway program id (target/ is gitignored; one rollup per
-// machine, and the rollup preallocates 8.1 GB):
+// Run with a throwaway program id and upgrade authority (target/ is
+// gitignored; one rollup per machine, and the rollup preallocates 8.1 GB).
+// InitConfig accepts only the program's upgrade authority, so the program is
+// loaded upgradeable with that authority (`@<file>`) and the script signs
+// as it:
 //
 //   solana-keygen new --no-bip39-passphrase -o target/e2e/buffer-keypair.json
+//   solana-keygen new --no-bip39-passphrase -o target/e2e/authority.json
 //   ID=$(solana-keygen pubkey target/e2e/buffer-keypair.json)
 //   BUFFER_PROGRAM_ID=$ID cargo build-sbf --manifest-path programs/buffer/Cargo.toml --features bpf-entrypoint --sbf-out-dir target/e2e
-//   ../rollup-kit/scripts/local-rollup.sh "$ID=target/e2e/buffer.so" -- \
-//     node scripts/local-e2e.mjs --program "$ID" --l1 localnet --er er-local --send
+//   ../rollup-kit/scripts/local-rollup.sh "$ID=target/e2e/buffer.so@target/e2e/authority.json" -- \
+//     node scripts/local-e2e.mjs --program "$ID" --authority target/e2e/authority.json --l1 localnet --er er-local --send
 //
 // Modes:
 //
@@ -39,7 +43,7 @@
 import { writeFileSync } from "node:fs";
 import { generateKeyPairSigner, lamports } from "@solana/kit";
 import { actionEscrowPda, DELEGATION_PROGRAM_ID, topUp, topUpRentPoolPda, transferInstruction } from "rollup-kit-web";
-import { accountBytes, banner, CLUSTERS, createMint, customCode, mintTo, options, rpcFor, send } from "rollup-kit-web/scripts";
+import { accountBytes, banner, CLUSTERS, createMint, customCode, loadSigner, mintTo, options, rpcFor, send } from "rollup-kit-web/scripts";
 
 import {
   BufferProgram,
@@ -59,12 +63,14 @@ import {
 /** The local rollup's identity (`rollup-kit/scripts/local-rollup.sh`). */
 const LOCAL_VALIDATOR = "mAGicPQYBMvcYveUZA5F5UNNwyHvfYh5xkLS2Fr1mev";
 const CAP_BELOW_MIN = 0x7012;
+/** rollup-kit's Unauthorized. */
+const UNAUTHORIZED = 0x6b04;
 const SOL = 0;
 const SLOT = 0;
 const TIER = 1; // the 10% buffer
 const CAP_BPS = 1_120;
 
-const o = options({ program: process.env.BUFFER_PROGRAM_ID, out: "", "payer-float": "200000000" });
+const o = options({ program: process.env.BUFFER_PROGRAM_ID, out: "", "payer-float": "200000000", authority: undefined });
 // Local by default, and nothing else is accepted.
 o.l1 = CLUSTERS[o.get("l1") ?? "localnet"] ?? o.get("l1");
 o.er = CLUSTERS[o.get("er") ?? "er-local"] ?? o.get("er");
@@ -75,6 +81,7 @@ const fixing = o.has("fixing");
 const crank = o.has("crank");
 banner(o, "Buffer end to end, local rollup");
 if (o.send && !o.program) throw new Error("--program <the id buffer.so was built with> (or BUFFER_PROGRAM_ID)");
+if (o.send && !o.authority) throw new Error("--authority <keypair file>: the upgrade authority the program was loaded with (<id>=<so>@<file>)");
 
 const [l1, er] = [rpcFor(o.l1), rpcFor(o.er)];
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -109,10 +116,12 @@ const refusal = (promise) =>
     (error) => customCode(error) ?? -1,
   );
 
-// ---- wallets: all fresh. The admin is also the test USDC's mint authority.
-const [admin, keeper, reporter, user, lp] = await Promise.all([1, 2, 3, 4, 5].map(() => generateKeyPairSigner()));
+// ---- wallets: all fresh but the admin, the program's upgrade authority.
+// The admin is also the test USDC's mint authority.
+const [keeper, reporter, user, lp, squatter] = await Promise.all([1, 2, 3, 4, 5].map(() => generateKeyPairSigner()));
+const admin = o.send ? await loadSigner(o.authority) : await generateKeyPairSigner();
 if (o.send) {
-  for (const wallet of [admin, keeper, reporter, user, lp]) {
+  for (const wallet of [admin, keeper, reporter, user, lp, squatter]) {
     const signature = await l1.requestAirdrop(wallet.address, lamports(10_000_000_000n)).send();
     await until("an airdrop", async () => (await l1.getSignatureStatuses([signature]).send()).value[0]?.confirmationStatus);
   }
@@ -157,6 +166,9 @@ if (o.send) {
   await mintTo(o, l1, admin, mint, user.address, deposit);
   await mintTo(o, l1, admin, mint, lp.address, lpCash);
 }
+// Only the upgrade authority may init a fresh deploy.
+const squatted = await refusal(step("InitConfig by a wallet that is not the upgrade authority (must be refused)", l1, [program.initConfig({ admin: squatter.address, settings })], squatter));
+if (o.send) check("InitConfig by anyone but the upgrade authority is refused with Unauthorized", squatted === UNAUTHORIZED, `code ${squatted}`);
 await step("InitConfig (rollup mode)", l1, [program.initConfig({ admin: admin.address, settings })], admin);
 await step(
   "SetRoles",

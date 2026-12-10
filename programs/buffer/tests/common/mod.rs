@@ -113,9 +113,12 @@ pub struct World {
 
 impl World {
     /// The program loaded and the mint created; nothing initialised. The
-    /// admin is `env.payer`.
+    /// admin is `env.payer`, also the program's upgrade authority.
     pub fn bare() -> Self {
         let mut env = Env::new(ID, program_so!("buffer"));
+        // A deploy names its upgrade authority; LiteSVM loads with none.
+        let admin = env.payer.pubkey();
+        env.set_upgrade_authority(Some(admin));
         env.create_mint(MINT, 6);
         let reporter = env.funded(Keypair::new_from_array([3; 32]));
         let keeper = env.funded(Keypair::new_from_array([4; 32]));
@@ -177,6 +180,12 @@ impl World {
 
     pub fn init_config(&mut self, validator: [u8; 32]) -> Sent {
         self.validator = validator;
+        let ix = self.init_config_ix(validator);
+        self.env.send_payer(ix)
+    }
+
+    /// `InitConfig` by the admin, the program's upgrade authority.
+    pub fn init_config_ix(&self, validator: [u8; 32]) -> Instruction {
         let mut data = vec![INIT_CONFIG];
         data.extend_from_slice(&validator);
         self.settings.write(&mut data);
@@ -188,8 +197,9 @@ impl World {
             r(MINT),
             r(TOKEN_PROGRAM),
             r(SYSTEM),
+            r(self.env.program_data()),
         ];
-        self.env.send_payer(self.env.ix(data, accounts))
+        self.env.ix(data, accounts)
     }
 
     pub fn set_roles_as(&mut self, admin: &Keypair, new_admin: [u8; 32]) -> Sent {

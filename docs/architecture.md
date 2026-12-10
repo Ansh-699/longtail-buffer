@@ -33,7 +33,7 @@ One table instead of a hundred series accounts means one delegation and one comm
 
 | Op | Name | Layer | Signer | What it does |
 | --- | --- | --- | --- | --- |
-| 0, 1, 2, 31 | InitConfig, SetRoles, SetPause, SetAsset | Solana | admin (guardian may add pause bits) | setup and limits |
+| 0, 1, 2, 31 | InitConfig, SetRoles, SetPause, SetAsset | Solana | admin (guardian may add pause bits) | setup and limits. `InitConfig` takes the program's ProgramData account and only its upgrade authority may sign it (rollup-kit's `require_upgrade_authority`): any other signer could init a fresh deploy first and own its config |
 | 3 | InitSingletons | Solana | admin | creates and delegates Checkpoint, Pool, SeriesTable; the checkpoint takes 867,200 lamports along for the board and the cranks |
 | 4 | OpenAccount | Solana | payer, owner | creates Receipt, User, Ticket; delegates the last two; a relayer can pay |
 | 5 | Deposit | Solana | owner | USDC to the vault; raises the receipt. The rollup credits it lazily |

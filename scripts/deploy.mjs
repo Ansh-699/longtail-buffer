@@ -11,8 +11,9 @@ BUFFER_PROGRAM_ID=${o.program} cargo build-sbf --manifest-path programs/buffer/C
 # 2. The tests must pass on that binary before it goes anywhere:
 cargo test -p buffer --features runtime-tests
 
-# 3. Deploy (about 1 SOL of rent for a ~125 KB program; the keypair file is the program id's):
-solana program deploy target/deploy/buffer.so --program-id <program keypair.json> --url ${o.cluster}
+# 3. Deploy (about 1 SOL of rent for a ~130 KB program; the keypair file is the program id's). The
+#    admin must be the upgrade authority: InitConfig accepts no one else.
+solana program deploy target/deploy/buffer.so --program-id <program keypair.json> --upgrade-authority <admin.json> --url ${o.cluster}
 
-# 4. Initialise:
+# 4. Initialise, signed by that upgrade authority:
 node scripts/init.mjs --send --program ${o.program} --mint <usdc mint> --validator <magicblock validator> --keypair <admin.json> --keeper <keeper.json>`);

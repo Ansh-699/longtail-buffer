@@ -4,7 +4,7 @@ use pinocchio::{cpi::Signer, error::ProgramError, AccountView, Address, ProgramR
 use pinocchio_system::instructions::Transfer;
 use pinocchio_token::instructions::InitializeAccount3;
 use rollup_kit::{
-    account::{bytes_mut, create_pda, init_header, load_mut, Layout},
+    account::{bytes_mut, create_pda, init_header, load_mut, require_upgrade_authority, Layout},
     magicblock::{self, DelegationTail},
     seeds, Error as KitError, Reader,
 };
@@ -45,22 +45,24 @@ fn read_settings(config: &mut Config, data: &mut Reader) -> ProgramResult {
     Ok(())
 }
 
-/// 0 `InitConfig` (first come, so deploy and initialise in one script):
-/// `[admin (s,w), config (w), vault_authority, vault (w), mint,
-/// token_program, system_program]`, data `validator [32]` (zero = local
-/// mode), then the settings of [`read_settings`].
+/// 0 `InitConfig` (once, by the program's upgrade authority): `[admin
+/// (s,w), config (w), vault_authority, vault (w), mint, token_program,
+/// system_program, program_data]`, data `validator [32]` (zero = local
+/// mode), then the settings of [`read_settings`]. `program_data` is the
+/// program's ProgramData account, which names the upgrade authority: any
+/// other signer could init a fresh deploy first and own its config.
 pub fn init_config(
     program_id: &Address,
     accounts: &[AccountView],
     data: &mut Reader,
 ) -> ProgramResult {
-    let [admin, config, vault_authority, vault, mint, token_program, _system, ..] = accounts else {
+    let [admin, config, vault_authority, vault, mint, token_program, _system, program_data, ..] =
+        accounts
+    else {
         return Err(ProgramError::NotEnoughAccountKeys);
     };
+    require_upgrade_authority(program_id, program_data, admin)?;
     let validator = data.key()?;
-    if !admin.is_signer() {
-        return Err(ProgramError::MissingRequiredSignature);
-    }
     if *token_program.address() != pinocchio_token::ID || !mint.owned_by(&pinocchio_token::ID) {
         return Err(KitError::InvalidAccount.into());
     }

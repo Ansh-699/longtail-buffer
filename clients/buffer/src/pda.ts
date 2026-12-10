@@ -1,6 +1,6 @@
 /** The program's addresses. */
 import type { Address } from "@solana/kit";
-import { addressBytes, pda } from "rollup-kit-web";
+import { addressBytes, pda, programDataPda } from "rollup-kit-web";
 
 import { HYDRA_PROGRAM_ID } from "./constants.ts";
 
@@ -12,13 +12,15 @@ export interface Singletons {
   pool: Address;
   series: Address;
   board: Address;
+  /** The program's ProgramData account (upgradeable loader), which names the upgrade authority `InitConfig` requires. */
+  programData: Address;
 }
 
 export async function singletons(program: Address): Promise<Singletons> {
   const [config, vault, vaultAuthority, checkpoint, pool, series, board] = await Promise.all(
     ["config", "vault", "vault-authority", "checkpoint", "pool", "series", "board"].map((seed) => pda(program, [seed])),
   );
-  return { config, vault, vaultAuthority, checkpoint, pool, series, board };
+  return { config, vault, vaultAuthority, checkpoint, pool, series, board, programData: await programDataPda(program) };
 }
 
 export interface UserPdas {

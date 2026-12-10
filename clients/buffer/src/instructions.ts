@@ -89,6 +89,7 @@ export class BufferProgram {
 
   // ---- setup (mainnet)
 
+  /** Only the program's upgrade authority may sign as `admin`. */
   initConfig(a: { admin: Address; settings: Settings }): Instruction {
     const p = this.pdas;
     return this.ix(settings(new Data(OPCODE.INIT_CONFIG).key(this.validator), a.settings), [
@@ -99,6 +100,7 @@ export class BufferProgram {
       r(this.mint),
       r(TOKEN_PROGRAM_ID),
       r(SYSTEM_PROGRAM_ID),
+      r(p.programData),
     ]);
   }
 
