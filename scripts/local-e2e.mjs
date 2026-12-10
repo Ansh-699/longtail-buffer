@@ -3,32 +3,37 @@
 // step is followed by a check of what mainnet and the rollup show; exit
 // code 1 if any check fails. Refuses any endpoint that is not this machine.
 //
-// Run (needs about 10 GB free for the rollup; one at a time on a machine):
+// Run with a throwaway program id (target/ is gitignored; one rollup per
+// machine, and the rollup preallocates 8.1 GB):
 //
-//   ID=$(solana-keygen pubkey <a throwaway keypair>)
-//   BUFFER_PROGRAM_ID=$ID cargo build-sbf --manifest-path programs/buffer/Cargo.toml --features bpf-entrypoint --sbf-out-dir target/deploy
-//   ../rollup-kit/scripts/local-rollup.sh "$ID=target/deploy/buffer.so" -- \
+//   solana-keygen new --no-bip39-passphrase -o target/e2e/buffer-keypair.json
+//   ID=$(solana-keygen pubkey target/e2e/buffer-keypair.json)
+//   BUFFER_PROGRAM_ID=$ID cargo build-sbf --manifest-path programs/buffer/Cargo.toml --features bpf-entrypoint --sbf-out-dir target/e2e
+//   ../rollup-kit/scripts/local-rollup.sh "$ID=target/e2e/buffer.so" -- \
 //     node scripts/local-e2e.mjs --program "$ID" --l1 localnet --er er-local --send
 //
-// Local services it needs beyond the two validators: NONE for the default
-// path. Buffer is not a private program (no query filtering service on
-// 6699) and uses no VRF oracle. `--fixing` adds a second position that
-// runs through the full fixing (about 32 minutes); its 108 samples are sent
-// by this script, because a Hydra cranker may not run locally. `--crank`
-// also sends `ScheduleSample` (the Hydra crank program must exist in the
-// rollup) and reports whether the crank sampled by itself; the manual
-// samples run either way, and a manual sample the crank beat by less than
-// 10 s is skipped, not failed.
+// Modes:
 //
-// Manual paths, where a crank or an action could be replaced by a direct
-// call: `Sample` (anyone, every 10 s in the window) for the crank, and
-// `PayWithdrawal` (anyone, on mainnet) for the post-commit action. The
-// script sends `PayWithdrawal` by hand after the action, and checks that
-// it is safe to repeat: it pays nothing twice.
+// * plain: the path above, the withdrawal-commit bound (the first request of
+//   a checkpoint period commits with its action; six more cost the fee
+//   payer nothing and ride the next checkpoint) and the costs it measured.
+// * `--crank`, with `LOCAL_ROLLUP_CRANKER=1` (Hydra's crank runner):
+//   schedules the sample crank a minute before a window that opens 30 s
+//   after listing, keeps the board price fresh, sends no Sample itself, and
+//   requires Hydra to take three samples on its own.
+// * `--fixing`: a second position through the whole fixing (about 33
+//   minutes): sampled by this script, or by the crank alone with `--crank`.
+//   Then Finalize, SettlePosition and the gain paid out on the mainnet layer.
+//
+// No query filtering service (Buffer is not a private program) and no VRF
+// oracle. Manual paths where a crank or an action could be replaced by a
+// direct call: `Sample` (anyone) and `PayWithdrawal` (anyone, on mainnet);
+// the script sends `PayWithdrawal` by hand and checks it pays nothing twice.
 //
 // Without --send it prints every instruction it would send and exits.
 //
-// NOT RUN YET: written on 10 Dec 2026 and checked only as a dry run.
+// Run on a local rollup on 10 Dec 2026 (ephemeral-validator 2.0.3): plain
+// 29 of 29, `--crank` 32 of 32; what it measured is in docs/cost.md.
 import { writeFileSync } from "node:fs";
 import { generateKeyPairSigner, lamports } from "@solana/kit";
 import { actionEscrowPda, DELEGATION_PROGRAM_ID, topUp, topUpRentPoolPda, transferInstruction } from "rollup-kit-web";
@@ -180,6 +185,8 @@ if (o.send) {
   check("the top-up reached the fee payer in the rollup", !funded.timedOut, `${float} lamports in ${funded.ms} ms`);
   measured.topUpMs = funded.ms;
 }
+// Everything the fee payer spends from here, to catch a charge that comes later than the commit.
+const payerStart = o.send ? await lamportsOn(er, p.checkpoint) : 0n;
 
 // ---- 3. Accounts and deposits on mainnet; the user and ticket are delegated.
 for (const [who, amount] of [[user, deposit], [lp, lpCash]]) {
@@ -422,6 +429,7 @@ if (!o.send) {
   process.exit(0);
 }
 const failed = results.filter((x) => !x.pass);
+measured.payerSpentInAll = payerStart - (await lamportsOn(er, p.checkpoint));
 const plain = JSON.parse(JSON.stringify(measured, (_, v) => (typeof v === "bigint" ? Number(v) : v)));
 console.log(`\nmeasured on the local rollup (lamports and ms): ${JSON.stringify(plain)}`);
 if (o.out) writeFileSync(o.out, JSON.stringify({ l1: o.l1, er: o.er, program: program.program, fixing, crank, actionRan, measured: plain, steps, results }, null, 2));
