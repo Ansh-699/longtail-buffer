@@ -4,14 +4,20 @@ For whoever runs `bufferd` and holds the admin and guardian keys. Nothing here h
 
 ## Rehearse on a local rollup first
 
-`scripts/local-e2e.mjs` runs the whole path against a local Solana validator and a local MagicBlock rollup (MagicBlock's own validators, from `@magicblock-labs/ephemeral-validator` 2.0.3), from fresh wallets to USDC back on the mainnet layer. It needs about 10 GB free and nothing beyond the two validators; it has not been run yet.
+`scripts/local-e2e.mjs` runs the whole path against a local Solana validator and a local MagicBlock rollup (MagicBlock's own validators, from `@magicblock-labs/ephemeral-validator` 2.0.3), from fresh wallets to USDC back on the mainnet layer. The rollup preallocates 8.1 GB, and `local-rollup.sh` refuses to start under 8.6 GB free. Run on 10 Dec 2026: what it checks and measures is in the README and `docs/cost.md`.
 
 ```sh
-ID=$(solana-keygen pubkey <a throwaway keypair>)
-BUFFER_PROGRAM_ID=$ID cargo build-sbf --manifest-path programs/buffer/Cargo.toml --features bpf-entrypoint --sbf-out-dir target/deploy
-../rollup-kit/scripts/local-rollup.sh "$ID=target/deploy/buffer.so" -- node scripts/local-e2e.mjs --program "$ID" --l1 localnet --er er-local --send
-# add --fixing for a position through the full 30 minute fixing, --crank to try the Hydra crank too
+solana-keygen new --no-bip39-passphrase -o target/e2e/buffer-keypair.json   # throwaway; target/ is gitignored
+ID=$(solana-keygen pubkey target/e2e/buffer-keypair.json)
+BUFFER_PROGRAM_ID=$ID cargo build-sbf --manifest-path programs/buffer/Cargo.toml --features bpf-entrypoint --sbf-out-dir target/e2e
+../rollup-kit/scripts/local-rollup.sh "$ID=target/e2e/buffer.so" -- node scripts/local-e2e.mjs --program "$ID" --l1 localnet --er er-local --send
+# Hydra's crank runner beside the rollup, and the crank must sample on its own:
+LOCAL_ROLLUP_CRANKER=1 ../rollup-kit/scripts/local-rollup.sh "$ID=target/e2e/buffer.so" -- node scripts/local-e2e.mjs --program "$ID" --send --crank
+# a position through the whole 30 minute fixing (about 33 minutes; add --crank with the crank runner to have Hydra take every sample):
+../rollup-kit/scripts/local-rollup.sh "$ID=target/e2e/buffer.so" -- node scripts/local-e2e.mjs --program "$ID" --send --fixing
 ```
+
+Build into `target/e2e`, not `target/deploy`: the LiteSVM tests load `target/deploy/buffer.so` with the placeholder id.
 
 ## Start
 
@@ -36,7 +42,7 @@ Stopping `bufferd` stops price posts. Within ten seconds nothing can be bought o
 
 **No price posts (`reporters[].status.stopped` is set).** The reporter stops by itself when CoinGecko is unreachable, the reading is older than `SOURCE_MAX_AGE_S`, or two configured sources disagree by more than 1%. Nothing to do on chain. If the monthly budget is spent (`coingecko.refused` rising), raise `PRICE_POLL_S`.
 
-**A series is in its fixing window and samples are not coming.** The keeper samples itself when the crank has been silent for 20 seconds, but it needs a fresh price. If the price feed is down through the whole window and for a day after, `Finalize` moves the series to fallback and every position gets its notional back. Bringing the feed back within that day lets sampling complete late.
+**A series is in its fixing window and samples are not coming.** Hydra parks a crank for good after 10 failed runs in a row (its log says `parking crank`); the crank sends `Sample` in the quiet form so that a run that is not due cannot fail, but a crank created by older code, or one whose instruction fails for another reason, stops for good. The keeper samples itself when the crank has been silent for 20 seconds, but it needs a fresh price. If the price feed is down through the whole window and for a day after, `Finalize` moves the series to fallback and every position gets its notional back. Bringing the feed back within that day lets sampling complete late.
 
 **The rollup restarted and the board is gone.** The keeper recreates it on its next pass. Caps and the mark come back with the next quoter pass. A series the table shows as settled is sampled and finalised again before any of its positions can settle. Nothing is paid from a fixing that is not there.
 

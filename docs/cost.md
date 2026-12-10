@@ -1,6 +1,6 @@
 # Buffer: what it costs to run
 
-Nothing here was measured on a cluster. Rent figures are the standard rent-exempt minimum, `(size + 128) * 6,960` lamports; everything else is marked as an estimate or as unknown.
+Nothing here was measured on devnet or mainnet. Rent figures are the standard rent-exempt minimum, `(size + 128) * 6,960` lamports. The rollup figures marked **local** were measured on 10 Dec 2026 against MagicBlock's own software on one machine (below); everything else is marked as an estimate or as unknown.
 
 ## Solana rent
 
@@ -20,9 +20,27 @@ So a new user costs the relayer roughly 0.01 SOL of refundable rent plus two tra
 
 ## Rollup
 
-* The board (6,816 bytes) and each sample crank (256 bytes) are ephemeral accounts paid by the checkpoint account at `(len + 60) * 32` lamports: 220,032 for the board, 10,112 a crank. `InitSingletons` funds one board and 64 cranks. That is not enough to commit: a payer down to its rent cannot (seen with rollup-kit's counter on a local rollup), so `scripts/init.mjs` sends a first top-up of 0.25 SOL and the keeper tops the checkpoint account up whenever its rollup balance falls under 0.05 SOL (`PAYER_MIN_LAMPORTS`, `PAYER_TOPUP_LAMPORTS`).
+* The board (6,816 bytes) and each sample crank (225 bytes) are ephemeral accounts paid by the checkpoint account at `(len + 60) * 32` lamports: 220,032 for the board, 9,120 a crank (both **local**, exactly the formula). `InitSingletons` funds one board and the cranks of a long while. That is not enough to commit: a payer down to its rent cannot (seen with rollup-kit's counter on a local rollup), so `scripts/init.mjs` sends a first top-up of 0.25 SOL and the keeper tops the checkpoint account up whenever its rollup balance falls under 0.05 SOL (`PAYER_MIN_LAMPORTS`, `PAYER_TOPUP_LAMPORTS`).
 * Commits. MagicBlock's first 25 commits per account are free, then 0.001 SOL each (from the plan; not checked). A checkpoint commits each changed user, the series table, the pool and the checkpoint account. The keeper checkpoints at most hourly and only while accounts changed, or at once when a payout is waiting, so a busy day is 24 checkpoints: about 0.072 SOL a day for the three shared accounts once their free commits are used, plus 0.001 per changed user per checkpoint and 0.001 per withdrawal commit once that user's 25 are used. Only a user's first withdrawal request of a checkpoint period commits the ticket (with its payout action); later ones that period ride the next checkpoint, which commits that user's ticket once more. So one user can have the checkpoint account pay for at most three commits per checkpoint period (the paid request, its record and its ticket), however many requests it sends; before this bound each request was a commit, and one USDC in one-atom requests was a million of them.
-* The post-commit action (`PayWithdrawal`) is paid from the checkpoint account's action escrow. How that escrow is funded and what an action costs is not known yet.
+* The post-commit action (`PayWithdrawal`). **Local:** a commit with its action cost the checkpoint account 6,000 lamports in the rollup, and the action escrow on mainnet (`["balance", checkpoint, 255]` under the delegation program) was never created or touched. Plain commits cost it nothing locally (below). What devnet charges for either is not known.
+
+## Measured on a local rollup (10 Dec 2026)
+
+`scripts/local-e2e.mjs` on `rollup-kit/scripts/local-rollup.sh`: a local Solana validator with MagicBlock's programs (`mb-test-validator`), the rollup (`ephemeral-validator` 2.0.3, 50 ms slots) and, with `LOCAL_ROLLUP_CRANKER=1`, Hydra's crank runner. Local only: devnet's fees, latencies and free allowances will differ.
+
+| What | Measured |
+| --- | --- |
+| Top-up of the checkpoint account from mainnet (0.2 SOL, the kit's `topUp`) | in the rollup 251 to 253 ms after the mainnet transaction (five runs) |
+| Board, ephemeral | 220,032 lamports from the checkpoint account, `(6,816 + 60) * 32` |
+| Sample crank, ephemeral, owned by Hydra (`eHyd5...`) | 225 bytes, 9,120 lamports from the checkpoint account, `(225 + 60) * 32` |
+| A checkpoint of two users (five commits: two users, the table, the pool, the checkpoint) | 0 lamports from the checkpoint account; the checkpoint on mainnet within 253 ms of `FinishCheckpoint` |
+| A checkpoint of one user with its record and its ticket (five commits) | 0 lamports; mainnet's ticket within 251 to 761 ms |
+| One withdrawal commit with its `PayWithdrawal` action | **6,000 lamports** from the checkpoint account; the ticket on mainnet 252 to 504 ms after the rollup transaction, and the user paid in the same poll |
+| Six more withdrawal requests in the same checkpoint period (five of one atom) | 0 lamports, nothing committed: they waited for the next checkpoint (the bound in `RequestWithdrawal`) |
+| Rollup transactions | fee 0, confirmed in 1 to 150 ms; mainnet transactions 5,000 lamports a signature |
+| Hydra's crank | fires every 200 slots (10.0 s) at slots divisible by 200, plus twice the moment it is created; three samples within 19 s of the window opening, with nobody else sending `Sample` |
+
+Two things only the rollup showed. Without the bound, each `RequestWithdrawal` was one of those 6,000-lamport commits, so one USDC asked for an atom at a time could cost the checkpoint account 6,000 SOL; now a user can make it pay for at most three commits a checkpoint period. And Hydra retries a failed crank run at once and parks the crank for good after 10 failures in a row: a crank created 30 s before its fixing window was parked before the window opened (`OutsideWindow`), with 0 samples. The crank now sends `Sample` in a form that skips quietly whatever is not due; with it, the crank sampled on its own and survived the runs after the price went stale.
 
 ## CoinGecko calls
 
