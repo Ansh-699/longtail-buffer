@@ -19,7 +19,8 @@
     "dev": "next dev",
     "build": "next build",
     "dry:init": "node scripts/init.mjs",
-    "dry:e2e": "node scripts/devnet-e2e.mjs"
+    "dry:e2e": "node scripts/devnet-e2e.mjs",
+    "dry:local-e2e": "node scripts/local-e2e.mjs"
   },
   "dependencies": {
     "@privy-io/react-auth": "3.42.0",

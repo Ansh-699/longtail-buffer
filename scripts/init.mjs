@@ -1,18 +1,20 @@
 // Initialises a deployed program: config, roles, the two assets, the
-// delegated singletons and the board.
+// delegated singletons, the first top-up of the fee payer, and the board.
 //
 //   node scripts/init.mjs                         # dry run: prints every instruction
 //   node scripts/init.mjs --send --program <id> --mint <usdc mint> --validator <magicblock validator> \
-//        --keypair <admin.json> --keeper <keeper.json> --reporter <address> --guardian <address> --treasury <address>
+//        --keypair <admin.json> --keeper <keeper.json> --reporter <address> --guardian <address> --treasury <address> \
+//        [--payer-float <lamports, default 250000000>]
 //
 // Never run by anything in this repository. Not yet run against a cluster.
 import { address } from "@solana/kit";
+import { topUp } from "rollup-kit-web";
 import { banner, rpcFor, send } from "rollup-kit-web/scripts";
 
 import { CONSTANTS } from "../clients/buffer/src/index.ts";
 import { setup, signer, USDC, ZERO } from "./common.mjs";
 
-const { o, program } = await setup({ reporter: undefined, guardian: undefined, treasury: undefined, "protocol-fee-bps": "10", "exit-spread-bps": "50", "util-max-bps": "8000", "withdraw-fee": "0", "redeem-delay-s": "86400" });
+const { o, program } = await setup({ reporter: undefined, guardian: undefined, treasury: undefined, "protocol-fee-bps": "10", "exit-spread-bps": "50", "util-max-bps": "8000", "withdraw-fee": "0", "redeem-delay-s": "86400", "payer-float": "250000000" });
 banner(o, `Initialise Buffer ${program.program}`);
 const admin = await signer(o, "keypair", o.keypair);
 const keeper = await signer(o, "keeper");
@@ -46,5 +48,12 @@ for (const [asset, maxCapBps] of [
 // SPONSOR_LAMPORTS into the rollup), the pool and the series table.
 console.log(`  the admin also pays ${CONSTANTS.SPONSOR_LAMPORTS} lamports into the checkpoint account for the board and the cranks`);
 await send(o, l1, "InitSingletons", [await program.initSingletons({ admin: admin.address })], admin);
+// The checkpoint account pays every commit in the rollup, and one holding
+// only what it was created with cannot commit at all (the transaction
+// fails with InsufficientFundsForRent). So the first top-up is part of
+// initialisation; bufferd's keeper keeps it above PAYER_MIN_LAMPORTS after.
+if (program.rollup) {
+  await send(o, l1, "TopUp the fee payer (checkpoint account)", [await topUp(admin.address, program.pdas.checkpoint, BigInt(o["payer-float"]))], admin);
+}
 // In the rollup, once the delegation has been picked up.
 await send(o, er, "InitBoard (rollup)", [program.initBoard({ keeper: keeper.address })], keeper);
