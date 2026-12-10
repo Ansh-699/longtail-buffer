@@ -85,6 +85,7 @@ cargo run -p bufferd -- backtest --asset solana --days max --from 2021-01-01 --b
 
 Written but not run, because it needs devnet, a key or a device:
 
+* `scripts/local-e2e.mjs --fixing` to its end. Twice on 10 Dec 2026 the local run ran out of disk: the local Solana validator's ledger grows about 170 MB a minute (256 data shreds a slot, a write-ahead log RocksDB keeps up to 4 GiB) beside the rollup's 8.1 GB, so the 33-minute run needs about 15 GB free and this machine had at most 12. The first attempt's rollup died at 12.5 minutes (`No space left on device`); the second took 90 of the 108 samples, each landing in 1 to 3 ms with none refused, and was stopped 16 minutes into the window with 553 MB left. `Finalize`, `SettlePosition` and the payout of a gain have run only in LiteSVM.
 * Anything on devnet or a rollup MagicBlock hosts. The runs above use MagicBlock's own software on one machine: devnet's commit fees (after any free allowance), its latencies, a rollup reset, what a dropped action leaves behind, and a crank across a whole day of fixings are not shown.
 * `bufferd run` against a cluster, including the keeper's top-up and the fair and quoted caps on `/status`. `service.rs` compiles and is glue around tested functions; it has never read an account or sent a transaction.
 * The funding interval: `/derivatives` reports a funding rate per interval of each venue and does not say how long the interval is. The quoter's drift assumes 8 hours (it is off unless `QUOTE_USE_FUNDING=1`, and the backtest priced without it).
@@ -125,7 +126,7 @@ Before a mainnet launch, settling money on CoinGecko prices needs either a writt
 
 ## Built from 1 Dec 2026
 
-Everything in this repository was written in the hackathon window: the first commit is from 9 Dec 2026 and the last from 10 Dec 2026 (`git log`). That covers the program, the pricing crate, the service, the TypeScript client, the app, the Worker routes, the scripts, the tests and the docs. On 10 Dec: the backtest reproduced with a key and the edge table, the explicit edge and fair caps on the status endpoint, the fee payer's top-up, the exit ramp, the live CoinGecko tests, `scripts/local-e2e.mjs`, the attribution and the bundle checks.
+Everything in this repository was written in the hackathon window: the first commit is from 9 Dec 2026 and the last from 10 Dec 2026 (`git log`). That covers the program, the pricing crate, the service, the TypeScript client, the app, the Worker routes, the scripts, the tests and the docs. On 10 Dec: the backtest reproduced with a key and the edge table, the explicit edge and fair caps on the status endpoint, the fee payer's top-up, the exit ramp, the live CoinGecko tests, `scripts/local-e2e.mjs`, the attribution and the bundle checks; then the runs on a local MagicBlock rollup and what they led to (the bound on withdrawal commits, the crank's quiet `Sample`).
 
 It builds on two things: `rollup-kit`, written in the same window for all five Long Tail products, and Equinox v2, the author's earlier perpetuals engine on the same stack (not new), from which the custody, checkpoint and close logic were adapted.
 

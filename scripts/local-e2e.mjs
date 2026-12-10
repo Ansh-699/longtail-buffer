@@ -34,6 +34,8 @@
 //
 // Run on a local rollup on 10 Dec 2026 (ephemeral-validator 2.0.3): plain
 // 29 of 29, `--crank` 32 of 32; what it measured is in docs/cost.md.
+// `--fixing` needs about 15 GB free (the local validator's ledger grows
+// about 170 MB a minute) and has not run to its end on this machine.
 import { writeFileSync } from "node:fs";
 import { generateKeyPairSigner, lamports } from "@solana/kit";
 import { actionEscrowPda, DELEGATION_PROGRAM_ID, topUp, topUpRentPoolPda, transferInstruction } from "rollup-kit-web";

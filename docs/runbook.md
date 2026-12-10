@@ -19,6 +19,8 @@ LOCAL_ROLLUP_CRANKER=1 ../rollup-kit/scripts/local-rollup.sh "$ID=target/e2e/buf
 
 Build into `target/e2e`, not `target/deploy`: the LiteSVM tests load `target/deploy/buffer.so` with the placeholder id.
 
+`--fixing` needs far more disk than the 8.6 GB `local-rollup.sh` checks for: the local Solana validator's ledger grows about 170 MB a minute beside the rollup's 8.1 GB, so give the 33-minute run about 15 GB. With less, the rollup dies with `No space left on device` part way through (seen on 10 Dec 2026).
+
 ## Start
 
 1. Deploy and initialise: `node scripts/deploy.mjs` prints the commands; `node scripts/init.mjs --send ...` runs the setup.

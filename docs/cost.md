@@ -37,6 +37,7 @@ So a new user costs the relayer roughly 0.01 SOL of refundable rent plus two tra
 | A checkpoint of one user with its record and its ticket (five commits) | 0 lamports; mainnet's ticket within 251 to 761 ms |
 | One withdrawal commit with its `PayWithdrawal` action | **6,000 lamports** from the checkpoint account; the ticket on mainnet 252 to 504 ms after the rollup transaction, and the user paid in the same poll |
 | Six more withdrawal requests in the same checkpoint period (five of one atom) | 0 lamports, nothing committed: they waited for the next checkpoint (the bound in `RequestWithdrawal`) |
+| Everything the checkpoint account spent in a plain run, from its top-up to the end | 226,032 lamports: the board and the one withdrawal commit with its action, nothing else; the ten plain commits cost nothing even counted at the end |
 | Rollup transactions | fee 0, confirmed in 1 to 150 ms; mainnet transactions 5,000 lamports a signature |
 | Hydra's crank | fires every 200 slots (10.0 s) at slots divisible by 200, plus twice the moment it is created; three samples within 19 s of the window opening, with nobody else sending `Sample` |
 
