@@ -770,6 +770,8 @@ impl Walk {
             }
             self.world.env.set_time(deadline);
         }
+        // From the deadline nothing turns a fallback into a late fixing.
+        assert_err(self.world.sample(slot), Error::OutsideWindow);
         self.world.finalize(slot).expect("Finalize");
         let state = self.world.series_at(slot).state;
         if short {
@@ -805,7 +807,14 @@ impl Walk {
             _ if fixed => {}
             // A series that was fixed once never falls back.
             SERIES_SETTLED => self.fix(slot),
-            _ if self.rng.one_in(5) => self.fall_back(slot),
+            // One never fixed that nobody samples, or whose deadline comes
+            // before a whole fixing could be sampled, falls back.
+            _ if self.rng.one_in(5)
+                || self.now() + SAMPLE_SPACING * i64::from(MIN_SAMPLES)
+                    >= listed.expiry + FALLBACK_AFTER =>
+            {
+                self.fall_back(slot)
+            }
             _ => self.fix(slot),
         }
         let listed = self.world.series_at(slot);
@@ -1056,16 +1065,20 @@ fn walk(seed: u64) -> Done {
     walk.done
 }
 
-/// Eight seeds, each on its own thread. Every walk must have been busy, and
+/// Eleven seeds, each on its own thread. Every walk must have been busy, and
 /// between them every rarer path ran too: an exit filled, a series that
 /// fell back and returned principal, a provider redeemed, a buy stopped at
 /// the utilisation limit, a payout held back until a checkpoint. (Three
 /// walks were enough until the exit ramp made exit gains small in the
 /// walk's short-lived series; held-back payouts then came up once in three
-/// walks, so five more walks run instead of lowering the floor.)
+/// walks, so five more walks run instead of lowering the floor. Once a
+/// fixing still short at its deadline had to fall back instead of being
+/// sampled late, fewer series settled at a gain and held-back payouts came
+/// up twice in eight walks; the first three seeds after 7 whose walks hold
+/// a payout back (10, 13 and 14) run as well.)
 #[test]
 fn money_is_conserved_over_seeded_walks() {
-    let seeds = [1u64, 2, 0xB0FFE2, 3, 4, 5, 6, 7];
+    let seeds = [1u64, 2, 0xB0FFE2, 3, 4, 5, 6, 7, 10, 13, 14];
     let walks: Vec<Done> = std::thread::scope(|scope| {
         let running: Vec<_> = seeds
             .iter()

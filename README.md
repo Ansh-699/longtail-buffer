@@ -33,7 +33,7 @@ cp .env.example .env    # names only; fill what you use. Nothing below needs a v
 
 # The program and its tests
 cargo build-sbf --manifest-path programs/buffer/Cargo.toml --features bpf-entrypoint --sbf-out-dir target/deploy
-REQUIRE_REAL_DLP=1 cargo test -p buffer --features runtime-tests   # 22 unit + 98 on the built .so
+REQUIRE_REAL_DLP=1 cargo test -p buffer --features runtime-tests   # 22 unit + 100 on the built .so
 cargo test -p pricing -p bufferd                                   # 23 + 57 (4 more need a key, below)
 
 # The client, the app and its checks
@@ -63,9 +63,9 @@ cargo run -p bufferd -- backtest --asset solana --days max --from 2021-01-01 --b
 | Claim | How it was checked (10 Dec 2026) |
 | --- | --- |
 | The program builds for SBF (125 KB) | `cargo build-sbf`, cargo-build-sbf 4.5.0, platform-tools v1.57 (Equinox pins 4.1.0 and v1.54; not tried) |
-| Every instruction runs with its refusals, in local mode | `REQUIRE_REAL_DLP=1 cargo test -p buffer --features runtime-tests`: 120 passed, 98 of them LiteSVM tests on the built `.so` across custody, buy and settle, exit, pool and checkpoint, plus 22 unit tests |
+| Every instruction runs with its refusals, in local mode | `REQUIRE_REAL_DLP=1 cargo test -p buffer --features runtime-tests`: 122 passed, 100 of them LiteSVM tests on the built `.so` across custody, buy and settle, exit, pool and checkpoint, plus 22 unit tests |
 | Delegation on create works against MagicBlock's real delegation program | 3 of the 13 rollup-mode tests load `DELeGG...so` from the installed `@magicblock-labs/ephemeral-validator` 2.0.3 package; with `REQUIRE_REAL_DLP=1` a missing binary fails the run instead of skipping. The other rollup-mode tests (commits, the payout action, release, the ephemeral board, the sample crank) run against rollup-kit's mock Magic program and a recorder in Hydra's place, each recorded call compared with the official crate's serialisation |
-| The money invariants hold over random histories | `runtime_property.rs`: eight seeded walks of 300 steps over deposits, buys, exits, fixings, fallbacks, pool moves, fees, checkpoints, payouts from mainnet's copies and rollup resets, with a reporter and keeper that also attempt what they must not be able to do |
+| The money invariants hold over random histories | `runtime_property.rs`: eleven seeded walks of 300 steps over deposits, buys, exits, fixings, fallbacks, pool moves, fees, checkpoints, payouts from mainnet's copies and rollup resets, with a reporter and keeper that also attempt what they must not be able to do |
 | An early exit pays no more than the payoff at purchase, up to half a lock after 15 days | `position.rs` unit tests and `runtime_exit.rs` (a fill above the ramp right after buying is refused; halfway through the ramp a quarter of the lock is the most). Three one-line mutations of the ramp (always half a lock, no recorded life, no upper clamp) were each caught |
 | The exit ceiling does not cap honest exits, and the pool mark range is as tight as the program can check | `cargo test -p bufferd quoter`: Black-76 marks at 60 to 120% volatility, prices 30% either side, every age: never capped with volatility unchanged or higher; capped by under 6% of the lock after a quarter less volatility, under 30% after it halves, and only before the ramp ends; honest pool marks reach within 1% of both mark bounds (`docs/architecture.md`) |
 | The TypeScript client matches the program byte for byte | `abi_fixtures.rs` writes one successful instruction of each of the 32 kinds, account bytes, layouts, constants and payoffs from a LiteSVM run; `pnpm test` rebuilds and decodes them, and the Rust test fails when the fixture is stale |

@@ -118,8 +118,9 @@ fn unfixed(series: &Series, quote: &Quote) -> bool {
 /// data `slot u8`. Adds the asset's board price to the fixing.
 ///
 /// Allowed from the start of the fixing window; after expiry only while the
-/// fixing is short of its samples. The price must be at most 10 s old and
-/// the previous sample at least 10 s back.
+/// fixing is short of its samples, and for a series never fixed only until
+/// it may fall back. The price must be at most 10 s old and the previous
+/// sample at least 10 s back.
 pub fn sample(program_id: &Address, accounts: &[AccountView], data: &mut Reader) -> ProgramResult {
     let [series, board, ..] = accounts else {
         return Err(ProgramError::NotEnoughAccountKeys);
@@ -141,7 +142,14 @@ pub fn sample(program_id: &Address, accounts: &[AccountView], data: &mut Reader)
     if !unfixed(listed, quote) {
         return Err(Error::SeriesClosed.into());
     }
-    if now < listed.expiry - FIXING_WINDOW || (now >= listed.expiry && quote.fix_n >= MIN_SAMPLES) {
+    // A series never fixed and still short at the deadline returns principal
+    // (`FALLBACK_AFTER`): no sample may turn that into a late fixing.
+    let late =
+        listed.state != SERIES_SETTLED && now >= listed.expiry.saturating_add(FALLBACK_AFTER);
+    if now < listed.expiry - FIXING_WINDOW
+        || (now >= listed.expiry && quote.fix_n >= MIN_SAMPLES)
+        || late
+    {
         return Err(Error::OutsideWindow.into());
     }
     if !price.is_fresh(now, MAX_PRICE_AGE) {

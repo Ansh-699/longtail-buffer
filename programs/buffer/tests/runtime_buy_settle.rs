@@ -904,6 +904,46 @@ fn a_fixing_that_never_completes_returns_the_principal() {
 }
 
 #[test]
+fn a_fixing_still_short_at_the_deadline_takes_no_late_samples() {
+    // The crank and the keeper went dark with 5 samples in. A day later the
+    // price is down 40%, and the pool's side would rather settle at it than
+    // hand back principal: it samples before anyone sends `Finalize`.
+    let (mut world, alice, expiry) = setup();
+    let key = alice.pubkey();
+    world.buy(&alice, 0, B10, N, 0).unwrap();
+    world.env.set_time(expiry - FIXING_WINDOW);
+    world.take_samples(0, SOL, 5);
+    world.env.set_time(expiry + FALLBACK_AFTER - 2 * DAY / 3);
+    world.walk_price(SOL, PX * 6 / 10);
+    world.env.set_time(expiry + FALLBACK_AFTER);
+    world.post_now(SOL, PX * 6 / 10).unwrap();
+    // Short at the deadline: the series returns principal, whoever is first.
+    assert_err(world.sample(0), Error::OutsideWindow);
+    world.finalize(0).unwrap();
+    assert_eq!(world.series_at(0).state, SERIES_FALLBACK);
+    world.settle(&key, 0).unwrap();
+    assert_eq!(world.cash(&key), (1_000 * USDC) as i64);
+}
+
+#[test]
+fn a_fixing_lost_with_the_board_is_made_again_after_the_deadline() {
+    // A series fixed once never falls back: if its board entry was lost, it
+    // is sampled again however late, or its positions could never settle.
+    let (mut world, alice, expiry) = setup();
+    world.buy(&alice, 0, B10, N, 0).unwrap();
+    world.fix(0);
+    let mut lost = world.env.data(&board());
+    lost[16..].fill(0);
+    world.env.set_data(board(), lost);
+    world.env.set_time(expiry + FALLBACK_AFTER + DAY);
+    world.take_samples(0, SOL, MIN_SAMPLES);
+    world.finalize(0).unwrap();
+    assert_eq!(world.series_at(0).state, SERIES_SETTLED);
+    world.settle(&alice.pubkey(), 0).unwrap();
+    assert_eq!(world.cash(&alice.pubkey()), (1_000 * USDC) as i64);
+}
+
+#[test]
 fn the_keeper_schedules_the_sample_crank_around_the_window() {
     // Local mode runs the checks and schedules nothing.
     let (mut world, _alice, expiry) = setup();

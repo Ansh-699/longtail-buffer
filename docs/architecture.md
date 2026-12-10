@@ -44,7 +44,7 @@ One table instead of a hundred series accounts means one delegation and one comm
 | 10 | Buy | rollup | owner | below |
 | 11, 12 | RequestExit, CancelExit | rollup | owner | sets or clears the position's minimum |
 | 13 | FillExit | rollup | reporter | between the owner's minimum and the program's ceiling, at a fresh price |
-| 14 | Sample | rollup | anyone, the crank | adds the board price to the fixing: in the window, 10 s apart, price at most 10 s old |
+| 14 | Sample | rollup | anyone, the crank | adds the board price to the fixing: from the window, 10 s apart, price at most 10 s old; after expiry only while short, and never once a series never fixed is 24 h past expiry |
 | 15 | Finalize | rollup | anyone | at expiry with 108 samples: the average. Still short 24 h later: the series falls back |
 | 16 | SettlePosition | rollup | anyone | pays the payoff at the fixing, or the notional if the series fell back |
 | 17 | PostPoolMark | rollup | reporter | between the least and the most the pool can owe |
