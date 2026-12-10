@@ -29,6 +29,7 @@ use rollup_kit_test::magic::args::{
     ActionArgs, BaseActionArgs, CommitAndUndelegateArgs, CommitTypeArgs, MagicIntentBundleArgs,
     ShortAccountMeta, UndelegateTypeArgs,
 };
+use solana_clock::Clock;
 
 const CAPS: [u16; 3] = [2_100, 1_120, 640];
 const N: u64 = 100 * USDC;
@@ -547,11 +548,12 @@ fn a_user_has_the_checkpoint_account_pay_for_one_withdrawal_commit_a_period() {
         "the checkpoint carries them"
     );
 
-    // The checkpoint commits alice's record and her ticket with it.
+    // The checkpoint commits alice's record and her ticket with it, in one
+    // intent: one commit fee, not two.
     world.begin().unwrap();
     let calls = magic_calls(&world.checkpoint_user(&a).unwrap());
     let committed: Vec<_> = calls.iter().map(|call| call.committed()).collect();
-    assert_eq!(committed, [vec![user(&a)], vec![ticket(&a)]]);
+    assert_eq!(committed, [vec![user(&a), ticket(&a)]]);
     calls.iter().for_each(assert_commit_accounts);
     if world.account(&l).flags & USER_DIRTY != 0 {
         world.checkpoint_user(&l).unwrap();
@@ -809,14 +811,23 @@ fn the_sample_crank_is_a_bounded_hydra_crank_sponsored_by_the_checkpoint() {
         .expect("ScheduleSample in rollup mode");
     let calls = recorded_calls(&meta, &HYDRA);
     assert_eq!(calls.len(), 1);
-    // Hydra `Create`: discriminator, seed, authority (the keeper, who may
-    // cancel it), start slot, interval, runs left, tip, compute limit, then
-    // the one scheduled instruction: account count, data length, program,
-    // metas (flag 2 = writable), data.
+    // Hydra `Create`: discriminator, seed, authority (the checkpoint
+    // account: a wallet cannot take a cancel's refund in the rollup), start
+    // slot, interval, runs left, tip, compute limit, then the one scheduled
+    // instruction: account count, data length, program, metas (flag 2 =
+    // writable), data. The first run is one interval after the current
+    // slot: from slot 0 Hydra would run it once a slot to catch up, and on
+    // a rollup at slot millions use up every run before the window opens.
+    let slot = world.env.svm.get_sysvar::<Clock>().slot;
     let mut expected = vec![0u8];
     expected.extend_from_slice(&crank_seed(0, listed.id));
-    expected.extend_from_slice(keeper.pubkey().as_ref());
-    for value in [0, SAMPLE_INTERVAL_SLOTS, SAMPLE_RUNS, 0] {
+    expected.extend_from_slice(checkpoint().as_ref());
+    for value in [
+        slot + SAMPLE_INTERVAL_SLOTS,
+        SAMPLE_INTERVAL_SLOTS,
+        SAMPLE_RUNS,
+        0,
+    ] {
         expected.extend_from_slice(&value.to_le_bytes());
     }
     expected.extend_from_slice(&0u32.to_le_bytes());

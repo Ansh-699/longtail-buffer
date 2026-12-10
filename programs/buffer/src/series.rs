@@ -8,7 +8,6 @@
 use pinocchio::{cpi::Signer, error::ProgramError, AccountView, Address, ProgramResult};
 use rollup_kit::{
     account::{load, now},
-    magicblock,
     per::crank,
     seeds, Error as KitError, Reader,
 };
@@ -21,8 +20,6 @@ pub const SAMPLE_INTERVAL_SLOTS: u64 = 200;
 pub const SAMPLE_RUNS: u64 = (FIXING_WINDOW / SAMPLE_SPACING) as u64;
 /// A crank may be scheduled this long before its fixing window opens.
 pub const SCHEDULE_LEAD: i64 = 60;
-/// Room for Hydra's `Create` with one instruction over two accounts.
-const SCHEDULE_DATA_MAX: usize = 256;
 
 fn keeper_config<'a>(
     keeper: &AccountView,
@@ -245,8 +242,9 @@ pub fn crank_seed(slot: u8, id: u32) -> [u8; 32] {
 ///
 /// From a minute before the fixing window opens until expiry: creates a
 /// Hydra crank, sponsored by the checkpoint account, that sends `Sample`
-/// for the slot every 10 s, at most 180 times. The keeper that signs may
-/// cancel it. In local mode only the checks run.
+/// for the slot every 10 s, at most 180 times, the first 10 s after it is
+/// made. Nobody cancels it: it stops after its runs. In local mode only the
+/// checks run.
 pub fn schedule_sample(
     program_id: &Address,
     accounts: &[AccountView],
@@ -276,15 +274,6 @@ pub fn schedule_sample(
         return Ok(());
     }
     let ckpt = load_checkpoint_mut(checkpoint, program_id)?;
-    let seed = crank_seed(slot, listed.id);
-    let (expected, _) = crank::find_ephemeral_crank_pda(checkpoint.address().as_array(), &seed);
-    if *magic_vault.address() != magicblock::EPHEMERAL_VAULT_ID
-        || *magic_program.address() != magicblock::MAGIC_PROGRAM_ID
-        || *hydra_program.address() != crank::HYDRA_EPHEMERAL_PROGRAM_ID
-        || *crank_view.address() != expected
-    {
-        return Err(KitError::MagicBlockInvalidAccount.into());
-    }
     // Exactly what Hydra will send: `Sample` over the table and the board,
     // in its quiet form. No signer, and neither the crank nor the cranker.
     let metas = [
@@ -293,26 +282,24 @@ pub fn schedule_sample(
     ];
     let bump = [ckpt.bump];
     let sponsor = seeds!(CHECKPOINT_SEED, &bump);
-    // rollup-kit's `crank::schedule` runs forever; this one is bounded, so
-    // the official call is made directly.
-    crank::ephemeral::create::<SCHEDULE_DATA_MAX>(
+    // The first run one interval from now (the kit checks the crank's
+    // address, the vault, and the Magic and Hydra programs). Its authority
+    // is the checkpoint account: a wallet cannot take a cancelled crank's
+    // refund in the rollup, so only the program could cancel it.
+    crank::schedule_runs(
         checkpoint,
         crank_view,
         magic_vault,
         magic_program,
-        &crank::CreateArgs {
-            seed,
-            authority: keeper.address().to_bytes(),
-            start_slot: 0,
-            interval_slots: SAMPLE_INTERVAL_SLOTS,
-            remaining: SAMPLE_RUNS,
-            priority_tip: 0,
-            cu_limit: 0,
-            scheduled: &[crank::ScheduledIx {
-                program_id: program_id.to_bytes(),
-                metas: &metas,
-                data: &[opcode::SAMPLE, slot, SAMPLE_QUIET],
-            }],
+        hydra_program,
+        crank_seed(slot, listed.id),
+        checkpoint.address().to_bytes(),
+        SAMPLE_INTERVAL_SLOTS,
+        SAMPLE_RUNS,
+        crank::ScheduledIx {
+            program_id: program_id.to_bytes(),
+            metas: &metas,
+            data: &[opcode::SAMPLE, slot, SAMPLE_QUIET],
         },
         &[Signer::from(&sponsor)],
     )

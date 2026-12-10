@@ -39,7 +39,7 @@
 import { writeFileSync } from "node:fs";
 import { generateKeyPairSigner, lamports } from "@solana/kit";
 import { actionEscrowPda, DELEGATION_PROGRAM_ID, topUp, topUpRentPoolPda, transferInstruction } from "rollup-kit-web";
-import { accountBytes, banner, CLUSTERS, createMint, mintTo, options, rpcFor, send } from "rollup-kit-web/scripts";
+import { accountBytes, banner, CLUSTERS, createMint, customCode, mintTo, options, rpcFor, send } from "rollup-kit-web/scripts";
 
 import {
   BufferProgram,
@@ -102,12 +102,11 @@ async function step(name, rpc, instructions, payer, extra = []) {
   if (sent) steps.push({ step: name, where, ...sent });
   return sent;
 }
-/** The program error code of a failed send, or null if it went through. */
+/** The program error code of a failed send, or null if it went through (-1: no program error). */
 const refusal = (promise) =>
   promise.then(
     () => null,
-    // The RPC hands the code back as a bigint, which the send helper prints quoted.
-    (error) => Number(/"Custom":"?(\d+)/.exec(String(error.message))?.[1] ?? -1),
+    (error) => customCode(error) ?? -1,
   );
 
 // ---- wallets: all fresh. The admin is also the test USDC's mint authority.

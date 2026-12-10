@@ -28,6 +28,7 @@ pinocchio-token = { version = "=0.7.0", default-features = false }
 rollup-kit-test = { path = "../../../rollup-kit/crates/rollup-kit-test" }
 pricing = { path = "../../crates/pricing" }
 bincode = "=1.3.3"
+solana-clock = "=3.1.1"
 
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_os, values("solana"))', 'cfg(target_feature, values("static-syscalls"))'] }

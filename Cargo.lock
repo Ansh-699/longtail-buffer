@@ -621,6 +621,7 @@ dependencies = [
  "pricing",
  "rollup-kit",
  "rollup-kit-test",
+ "solana-clock",
 ]
 
 [[package]]

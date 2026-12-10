@@ -52,7 +52,7 @@ One table instead of a hundred series accounts means one delegation and one comm
 | 21, 22, 23 | BeginCheckpoint, CheckpointUser, FinishCheckpoint | rollup | keeper, anyone, keeper | below |
 | 24 | RequestWithdrawal | rollup | owner | debits cash, raises the ticket; a user's first request of a checkpoint period commits it with op 25 as its action, later ones that period flag the account so the next checkpoint commits it |
 | 25 | PayWithdrawal | Solana | anyone | pays `min(ticket, checkpoint cap) - paid` to the owner's own token account; idempotent |
-| 26 | ScheduleSample | rollup | keeper | a Hydra crank: `Sample(slot, SAMPLE_QUIET)` every 200 slots, 180 runs |
+| 26 | ScheduleSample | rollup | keeper | a Hydra crank: `Sample(slot, SAMPLE_QUIET)` every 200 slots, 180 runs, the first 200 slots after it is made (from slot 0 Hydra would run it once a slot to catch up and spend every run before the window). Its authority is the checkpoint account; nothing cancels it |
 | 27, 28 | CollectFees, Donate | rollup | admin, owner | fees to the treasury's account; cash to the pool for no shares |
 | 29, 30 | ReleaseAccount, CloseAccount | rollup, Solana | owner | commit and undelegate an empty account; close it and return the rent |
 
@@ -91,7 +91,7 @@ Invariants, checked after every step of a seeded random walk (`tests/runtime_pro
 User and pool state reach Solana only as one instant. `BeginCheckpoint` stops every instruction that moves cash between a user and the pool. `CheckpointUser` writes each changed account's withdrawal limit (`withdrawals debited + cash`) and commits it. `FinishCheckpoint` commits the series table, the pool, and the checkpoint account last. `PayWithdrawal` trusts a user's record only when a checkpoint with an id at least as high has landed, and pays only up to that record's limit plus deposits made since. So:
 
 * Money a user deposited is withdrawable at once. A gain is paid after the next checkpoint.
-* The checkpoint account pays for every commit, so it pays for one withdrawal commit (with its action) per user per checkpoint period. A user asking for one atom at a time could otherwise make it pay a commit each time and drain it, then the keeper that tops it up. Later requests in the period are debited at once, flag the account (`USER_TICKET_AHEAD`, with `USER_DIRTY`), and `CheckpointUser` commits the ticket with the record; once the checkpoint lands, anyone's `PayWithdrawal` pays them.
+* The checkpoint account pays for every commit, so it pays for one withdrawal commit (with its action) per user per checkpoint period. A user asking for one atom at a time could otherwise make it pay a commit each time and drain it, then the keeper that tops it up. Later requests in the period are debited at once, flag the account (`USER_TICKET_AHEAD`, with `USER_DIRTY`), and `CheckpointUser` commits the ticket with the record, both in one commit intent (rollup-kit's `commit_two`: one commit fee, not two); once the checkpoint lands, anyone's `PayWithdrawal` pays them.
 * A rollup reset returns every account to its last committed state. A ticket's committed copy holds every request Solana can pay, so the account re-debits what was already asked for and nothing is paid twice; a gain the reset undid is never paid, and a request still waiting for its checkpoint is undone with the rest.
 * The post-commit action is not atomic with its commit. `PayWithdrawal` reads only committed state and is idempotent, so anyone can send it again.
 

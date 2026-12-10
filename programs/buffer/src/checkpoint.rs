@@ -113,9 +113,11 @@ pub fn checkpoint_user(program_id: &Address, accounts: &[AccountView]) -> Progra
         let bump = [ckpt.bump];
         let payer = seeds!(CHECKPOINT_SEED, &bump);
         let signer = Signer::from(&payer);
-        commit.commit(user, &signer)?;
         if ticket_ahead {
-            commit.commit(ticket, &signer)?;
+            // One intent for both: one commit fee, not two.
+            commit.commit_two(user, ticket, &signer)?;
+        } else {
+            commit.commit(user, &signer)?;
         }
     }
     Ok(())
