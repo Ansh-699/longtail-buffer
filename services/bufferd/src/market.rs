@@ -8,9 +8,8 @@
 //! board, which is overwritten every few seconds and cannot be committed.
 
 use buffer::state::MAX_FWD_BPS;
-use feed_kit::reference::Reading;
+use feed_kit::{client::DerivativeTicker, reference::Reading};
 use pricing::{cap, vol};
-use serde::Deserialize;
 
 /// A price from one source and when the source last updated it.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -89,17 +88,6 @@ pub fn fwd_bps(drift: f64) -> i32 {
     ((drift * 1e4).round() as i32).clamp(-MAX_FWD_BPS, MAX_FWD_BPS)
 }
 
-/// One row of CoinGecko's `/derivatives`.
-#[derive(Clone, Debug, Deserialize)]
-pub struct Ticker {
-    pub index_id: Option<String>,
-    pub contract_type: Option<String>,
-    /// Percent per funding interval.
-    pub funding_rate: Option<f64>,
-    /// Dollars.
-    pub open_interest: Option<f64>,
-}
-
 /// Funding intervals in a year. ASSUMPTION: CoinGecko reports the rate per
 /// 8 hour interval, as most venues quote it; not checked against a key.
 /// The quoter only uses the drift when `QUOTE_USE_FUNDING=1` (the backtest
@@ -109,7 +97,7 @@ pub const FUNDING_INTERVALS_PER_YEAR: f64 = 3.0 * 365.0;
 /// Annual forward drift of `symbol` (`"SOL"`, `"BTC"`): the median
 /// annualised funding of its perpetuals weighted by open interest, clamped
 /// to +-40%. Zero when there is none.
-pub fn drift_from_tickers(tickers: &[Ticker], symbol: &str) -> f64 {
+pub fn drift_from_tickers(tickers: &[DerivativeTicker], symbol: &str) -> f64 {
     let fundings: Vec<(f64, f64)> = tickers
         .iter()
         .filter(|t| t.contract_type.as_deref() == Some("perpetual"))
@@ -220,9 +208,9 @@ mod tests {
 
     #[test]
     fn funding_drift_is_the_open_interest_weighted_median_of_the_assets_perpetuals() {
-        // The shape of `/derivatives` rows, written by hand from the
-        // documented fields (no response was recorded).
-        let tickers: Vec<Ticker> = serde_json::from_str(
+        // Rows in the shape of `/derivatives` (fields confirmed by the live
+        // test; the values are invented), decoded by the kit.
+        let tickers = DerivativeTicker::list_from_json(&serde_json::from_str(
             r#"[
               {"market":"A","symbol":"SOLUSDT","index_id":"SOL","contract_type":"perpetual","funding_rate":0.01,"open_interest":900000000},
               {"market":"B","symbol":"SOL-PERP","index_id":"sol","contract_type":"perpetual","funding_rate":0.004,"open_interest":300000000},
@@ -231,7 +219,7 @@ mod tests {
               {"market":"A","symbol":"BTCUSDT","index_id":"BTC","contract_type":"perpetual","funding_rate":0.003,"open_interest":5000000000},
               {"market":"D","symbol":"SOLX","index_id":"SOL","contract_type":"perpetual","funding_rate":null,"open_interest":null}
             ]"#,
-        )
+        ).unwrap())
         .unwrap();
         // SOL: 0.01% per 8 h carries most of the open interest: 10.95% a year.
         let sol = drift_from_tickers(&tickers, "SOL");

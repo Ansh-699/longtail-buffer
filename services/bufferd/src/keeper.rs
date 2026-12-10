@@ -14,6 +14,10 @@
 //!   end when one was left open.
 //! * **Payouts.** `PayWithdrawal` for anyone mainnet still owes: the
 //!   post-commit action is not atomic with its commit and may be dropped.
+//! * **The fee payer.** The checkpoint account pays every commit out of its
+//!   rollup balance, and a payer down to its rent cannot commit at all
+//!   (`InsufficientFundsForRent`, seen on the local rollup). [`top_up`]
+//!   decides when the keeper sends it lamports from mainnet.
 
 use buffer::{custody::payable, series::SCHEDULE_LEAD, state::*};
 use feed_kit::solana::Pubkey;
@@ -303,6 +307,41 @@ pub fn checkpoint(now: i64, ckpt: &Checkpoint, users: &[UserState]) -> Vec<Actio
     actions
 }
 
+/// Top up the checkpoint account when its rollup balance is under this:
+/// 0.05 SOL (`PAYER_MIN_LAMPORTS`).
+pub const PAYER_MIN_LAMPORTS: u64 = 50_000_000;
+/// What one top-up sends: 0.25 SOL (`PAYER_TOPUP_LAMPORTS`).
+pub const PAYER_TOPUP_LAMPORTS: u64 = 250_000_000;
+/// What the keeper keeps on mainnet for its own fees.
+pub const KEEPER_RESERVE_LAMPORTS: u64 = 100_000_000;
+
+/// What to do about the fee payer's rollup balance.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TopUp {
+    /// At or above the floor.
+    Enough,
+    /// Send this many lamports from the keeper on mainnet.
+    Send(u64),
+    /// Low, and the keeper cannot pay for it and keep its reserve: a person
+    /// must fund the keeper.
+    KeeperShort { needs: u64, has: u64 },
+}
+
+/// The top-up for a payer holding `payer` lamports in the rollup, from a
+/// keeper holding `keeper` on mainnet: `amount`, or whatever brings the
+/// payer back to `min` if that is more.
+pub fn top_up(payer: u64, keeper: u64, min: u64, amount: u64) -> TopUp {
+    if payer >= min {
+        return TopUp::Enough;
+    }
+    let send = amount.max(min - payer);
+    let needs = send.saturating_add(KEEPER_RESERVE_LAMPORTS);
+    if keeper < needs {
+        return TopUp::KeeperShort { needs, has: keeper };
+    }
+    TopUp::Send(send)
+}
+
 /// Payouts mainnet can make now. `committed_checkpoint` is mainnet's copy
 /// of the checkpoint account.
 pub fn payouts(committed_checkpoint: &Checkpoint, users: &[UserState]) -> Vec<Action> {
@@ -369,6 +408,54 @@ mod tests {
     }
 
     const NAV: u64 = 100_000 * USDC;
+
+    #[test]
+    fn the_fee_payer_is_topped_up_before_it_runs_down_to_its_rent() {
+        let sol = 1_000_000_000;
+        // Fresh from InitSingletons it holds only what it was created with.
+        let fresh = 867_200;
+        assert_eq!(
+            top_up(fresh, 2 * sol, PAYER_MIN_LAMPORTS, PAYER_TOPUP_LAMPORTS),
+            TopUp::Send(PAYER_TOPUP_LAMPORTS)
+        );
+        // At or above the floor nothing is sent.
+        assert_eq!(
+            top_up(
+                PAYER_MIN_LAMPORTS,
+                2 * sol,
+                PAYER_MIN_LAMPORTS,
+                PAYER_TOPUP_LAMPORTS
+            ),
+            TopUp::Enough
+        );
+        assert_eq!(
+            top_up(u64::MAX, 0, PAYER_MIN_LAMPORTS, PAYER_TOPUP_LAMPORTS),
+            TopUp::Enough
+        );
+        // A small configured amount still brings the payer back to the floor.
+        assert_eq!(top_up(10, 2 * sol, 1_000, 5), TopUp::Send(990));
+        // The keeper keeps its reserve: short by one lamport, nothing is sent.
+        let needs = PAYER_TOPUP_LAMPORTS + KEEPER_RESERVE_LAMPORTS;
+        assert_eq!(
+            top_up(0, needs, PAYER_MIN_LAMPORTS, PAYER_TOPUP_LAMPORTS),
+            TopUp::Send(PAYER_TOPUP_LAMPORTS)
+        );
+        assert_eq!(
+            top_up(0, needs - 1, PAYER_MIN_LAMPORTS, PAYER_TOPUP_LAMPORTS),
+            TopUp::KeeperShort {
+                needs,
+                has: needs - 1
+            }
+        );
+        assert!(matches!(
+            top_up(0, u64::MAX, u64::MAX, u64::MAX),
+            TopUp::Send(u64::MAX)
+        ));
+        assert!(matches!(
+            top_up(0, 0, u64::MAX, u64::MAX),
+            TopUp::KeeperShort { .. }
+        ));
+    }
 
     #[test]
     fn the_expiry_hour_is_sixteen_utc() {

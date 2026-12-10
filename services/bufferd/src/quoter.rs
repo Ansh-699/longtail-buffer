@@ -33,6 +33,9 @@ pub struct QuoteInputs {
     /// Annual forward drift from perp funding, `pricing::cap::drift`.
     pub drift: f64,
     pub protocol_fee_bps: u16,
+    /// The pool's own edge in bps of notional (`QUOTE_EDGE_BPS`): the one
+    /// parameter that sets how much of the fair cap is offered.
+    pub edge_bps: u16,
     pub utilisation: f64,
 }
 
@@ -48,15 +51,43 @@ pub fn caps(
     max_cap_bps: u16,
 ) -> [u16; 3] {
     let t = seconds_left as f64 / SECONDS_PER_YEAR;
-    let edge = cap::edge(inputs.protocol_fee_bps, inputs.utilisation);
+    let edge = cap::edge(inputs.protocol_fee_bps, inputs.edge_bps, inputs.utilisation);
+    per_tier(product, inputs, seconds_left, |buffer| {
+        cap::quote_bps(inputs.sigma, t, buffer, inputs.drift, edge, max_cap_bps)
+    })
+}
+
+/// The fair caps beside [`caps`]: per tier on offer, the cap at which the
+/// position is worth exactly its notional at the volatility estimate, with
+/// no edge and no margin. The gap between the two is what the pool keeps.
+pub fn fair_caps(
+    product: &Product,
+    inputs: &QuoteInputs,
+    seconds_left: i64,
+    max_cap_bps: u16,
+) -> [u16; 3] {
+    let t = seconds_left as f64 / SECONDS_PER_YEAR;
+    per_tier(product, inputs, seconds_left, |buffer| {
+        cap::fair_bps(inputs.sigma, t, buffer, inputs.drift, max_cap_bps)
+    })
+}
+
+/// `price(buffer)` for each tier on offer, zero for the others and for
+/// inputs nothing can be priced from.
+fn per_tier(
+    product: &Product,
+    inputs: &QuoteInputs,
+    seconds_left: i64,
+    price: impl Fn(f64) -> u16,
+) -> [u16; 3] {
     let mut out = [0u16; 3];
+    let t = seconds_left as f64 / SECONDS_PER_YEAR;
     if !(t > 0.0 && inputs.sigma.is_finite() && inputs.sigma > 0.0 && inputs.drift.is_finite()) {
         return out;
     }
     for (tier, cap_bps) in out.iter_mut().enumerate() {
         if product.offered(tier) {
-            let buffer = f64::from(BUFFER_TIERS[tier]) / 1e4;
-            *cap_bps = cap::quote_bps(inputs.sigma, t, buffer, inputs.drift, edge, max_cap_bps);
+            *cap_bps = price(f64::from(BUFFER_TIERS[tier]) / 1e4);
         }
     }
     out
@@ -126,6 +157,7 @@ mod tests {
         sigma: 0.8,
         drift: 0.0,
         protocol_fee_bps: 10,
+        edge_bps: cap::DEFAULT_EDGE_BPS,
         utilisation: 0.0,
     };
 
@@ -165,8 +197,12 @@ mod tests {
         let t = 30.0 / 365.0;
         assert_eq!(
             quoted[1],
-            cap::quote_bps(0.8, t, 0.10, 0.0, cap::edge(10, 0.0), 5_000)
+            cap::quote_bps(0.8, t, 0.10, 0.0, cap::edge(10, 35, 0.0), 5_000)
         );
+        // The fair cap beside it: no edge, no margin.
+        let fair = fair_caps(&sol, &INPUTS, 30 * DAY, 5_000);
+        assert_eq!(fair, [0, cap::fair_bps(0.8, t, 0.10, 0.0, 5_000), 0]);
+        assert!(fair[1] > 1_200 && fair[1] > quoted[1], "{fair:?}");
         // Bitcoin at 45%: the 5% buffer only.
         let calm = QuoteInputs {
             sigma: 0.45,
@@ -191,6 +227,22 @@ mod tests {
             ..INPUTS
         };
         assert!(caps(&sol, &busy, 30 * DAY, 5_000)[1] < full);
+        // The edge is one parameter: more of it, a lower cap; none, a higher one.
+        let greedy = QuoteInputs {
+            edge_bps: 200,
+            ..INPUTS
+        };
+        let none = QuoteInputs {
+            edge_bps: 0,
+            ..INPUTS
+        };
+        let (more, less) = (
+            caps(&sol, &greedy, 30 * DAY, 5_000)[1],
+            caps(&sol, &none, 30 * DAY, 5_000)[1],
+        );
+        assert!(more < full && full < less, "{more} {full} {less}");
+        // Whatever the edge, nothing is offered above the fair cap.
+        assert!(less <= fair_caps(&sol, &none, 30 * DAY, 5_000)[1]);
         // Positive funding makes the upside dearer.
         let carry = QuoteInputs {
             drift: 0.30,
@@ -206,6 +258,7 @@ mod tests {
         assert_eq!(caps(&sol, &INPUTS, 7 * DAY, 5_000), [0; 3]);
         assert_eq!(caps(&sol, &INPUTS, 0, 5_000), [0; 3]);
         assert_eq!(caps(&sol, &INPUTS, -5, 5_000), [0; 3]);
+        assert_eq!(fair_caps(&sol, &INPUTS, 0, 5_000), [0; 3]);
         // No volatility estimate, no quote.
         for sigma in [0.0, f64::NAN, f64::INFINITY] {
             let broken = QuoteInputs { sigma, ..INPUTS };

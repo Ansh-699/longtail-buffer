@@ -8,7 +8,7 @@
 //! | market | 10 s, 1 h | CoinGecko price, 30 days of hourly closes | nothing |
 //! | reporter | 4 s | the board | `PostPrice` per asset |
 //! | quoter | 5 s | pool, series, board, users | `PostQuotes`, `FillExit`, `PostPoolMark` |
-//! | keeper | 10 s | the same, and mainnet's copies | listing, fixing, settlement, checkpoints, payouts |
+//! | keeper | 10 s | the same, and mainnet's copies | listing, fixing, settlement, checkpoints, payouts, the fee payer's top-up |
 //! | hedger | 60 s | users, board | orders to the paper venue |
 
 use std::collections::{HashMap, HashSet};
@@ -32,11 +32,10 @@ use feed_kit::{
 use rollup_kit::reference::Caps;
 use serde_json::{json, Value};
 
-use crate::backtest::MarketChart;
 use crate::chain::{read, Program};
 use crate::hedger::{self, AssetMark, Band, Ledger, PaperVenue, Venue};
 use crate::keeper::{self, Action, UserState};
-use crate::market::{self, Sourced, Ticker};
+use crate::market::{self, Sourced};
 use crate::quoter::{self, QuoteInputs};
 use crate::risk::{self, Product, PRODUCTS};
 
@@ -73,6 +72,12 @@ struct Shared {
     /// The last lines each loop logged, newest last.
     log: Mutex<Vec<String>>,
     hedge: Mutex<Value>,
+    /// The pool's own edge (`QUOTE_EDGE_BPS`).
+    edge_bps: u16,
+    /// Per open series: the fair cap beside the quoted one, per tier.
+    quotes: Mutex<Value>,
+    /// The fee payer's rollup balance and its last top-up.
+    payer: Mutex<Value>,
 }
 
 impl Shared {
@@ -251,6 +256,7 @@ fn quote_inputs(shared: &Shared, chain: &Chain, product: &Product) -> Option<Quo
         sigma: data.vol?.0,
         drift: data.drift,
         protocol_fee_bps: chain.config.protocol_fee_bps,
+        edge_bps: shared.edge_bps,
         utilisation: quoter::utilisation(&chain.pool),
     })
 }
@@ -310,8 +316,9 @@ async fn market_loop(
             last_slow = now_s();
             for product in &PRODUCTS {
                 let path = format!("coins/{}/market_chart", product.coingecko_id);
+                // 30 days: CoinGecko answers hourly closes.
                 let chart = client
-                    .get::<MarketChart>(&path, &[("vs_currency", "usd"), ("days", "30")])
+                    .market_chart(product.coingecko_id, "usd", "30", &[])
                     .await;
                 match chart {
                     Ok(chart) => {
@@ -334,7 +341,8 @@ async fn market_loop(
                 }
             }
             if use_funding {
-                match client.get::<Vec<Ticker>>("derivatives", &[]).await {
+                // The first 250 rows hold the large perpetuals of both assets.
+                match client.derivatives(250, 1).await {
                     Ok(tickers) => {
                         let mut market = shared.market.lock().expect("market lock");
                         for product in &PRODUCTS {
@@ -369,17 +377,34 @@ async fn quoter_pass(
     let reporter = key.pubkey();
 
     let mut quotes = vec![];
+    let mut shown = vec![];
     for (slot, series) in chain.table.series.iter().enumerate() {
         if series.state != SERIES_OPEN {
             continue;
         }
-        let caps = risk::product(series.asset)
-            .and_then(|product| Some((product, quote_inputs(shared, &chain, product)?)))
-            .map_or([0; 3], |(product, inputs)| {
-                quoter::caps(product, &inputs, series.expiry - now, series.max_cap_bps)
-            });
+        let priced = risk::product(series.asset)
+            .and_then(|product| Some((product, quote_inputs(shared, &chain, product)?)));
+        let left = series.expiry - now;
+        let caps = priced.map_or([0; 3], |(product, inputs)| {
+            quoter::caps(product, &inputs, left, series.max_cap_bps)
+        });
+        let fair = priced.map_or([0; 3], |(product, inputs)| {
+            quoter::fair_caps(product, &inputs, left, series.max_cap_bps)
+        });
         quotes.push((slot as u8, caps));
+        shown.push(json!({
+            "slot": slot,
+            "seriesId": series.id,
+            "asset": risk::product(series.asset).map(|p| p.symbol),
+            "expiry": series.expiry,
+            "tiers": (0..3).map(|tier| json!({
+                "bufferBps": BUFFER_TIERS[tier],
+                "fairCapBps": fair[tier],
+                "quotedCapBps": caps[tier],
+            })).collect::<Vec<_>>(),
+        }));
     }
+    *shared.quotes.lock().expect("quotes lock") = json!(shown);
     for batch in quotes.chunks(buffer::board::MAX_QUOTES_PER_POST) {
         send(er, key, program.post_quotes(&reporter, batch))
             .await
@@ -423,6 +448,83 @@ async fn quoter_pass(
 }
 
 // ---- keeper
+
+/// Lamports `key` holds on `rpc`.
+async fn balance(rpc: &Rpc, key: &Pubkey) -> Result<u64> {
+    let result = rpc
+        .call(
+            "getBalance",
+            json!([b58(key), { "commitment": "confirmed" }]),
+        )
+        .await?;
+    result["value"]
+        .as_u64()
+        .ok_or_else(|| anyhow!("getBalance: no value"))
+}
+
+/// Keeps the checkpoint account, which pays every commit in the rollup,
+/// above its floor with a delegated lamports transfer from the keeper.
+async fn payer_pass(
+    shared: &Shared,
+    program: &Program,
+    l1: &Rpc,
+    er: &Rpc,
+    key: &Keypair,
+    (min, amount): (u64, u64),
+) -> Result<()> {
+    let held = balance(er, &program.checkpoint)
+        .await
+        .context("the fee payer's rollup balance")?;
+    let mut status = json!({
+        "account": b58(&program.checkpoint),
+        "rollupLamports": held,
+        "minLamports": min,
+        "topUpLamports": amount,
+        "checkedAt": now_s(),
+    });
+    let keeper = if held < min {
+        balance(l1, &key.pubkey()).await?
+    } else {
+        0
+    };
+    match keeper::top_up(held, keeper, min, amount) {
+        keeper::TopUp::Enough => {}
+        keeper::TopUp::Send(lamports) => {
+            // The salt names a one-shot transfer account: never reuse one.
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos());
+            let mut salt = [0u8; 32];
+            salt[..16].copy_from_slice(&nanos.to_le_bytes());
+            salt[16..24].copy_from_slice(&held.to_le_bytes());
+            let ix = feed_kit::topup::delegated_lamports_transfer(
+                &key.pubkey(),
+                &program.checkpoint,
+                lamports,
+                &salt,
+            )?;
+            let signature = send(l1, key, ix).await.context("the fee payer's top-up")?;
+            shared.note(format!(
+                "keeper: topped up the fee payer by {lamports} lamports ({held} held) {signature}"
+            ));
+            status["lastTopUp"] =
+                json!({ "lamports": lamports, "signature": signature, "at": now_s() });
+        }
+        keeper::TopUp::KeeperShort { needs, has } => {
+            let line = format!("keeper: the fee payer holds {held} lamports and the keeper only {has} of the {needs} a top-up needs: fund the keeper");
+            shared.note(line.clone());
+            status["warning"] = json!(line);
+        }
+    }
+    let mut stored = shared.payer.lock().expect("payer lock");
+    if status.get("lastTopUp").is_none() {
+        if let Some(last) = stored.get("lastTopUp") {
+            status["lastTopUp"] = last.clone();
+        }
+    }
+    *stored = status;
+    Ok(())
+}
 
 async fn keeper_pass(
     shared: &Shared,
@@ -602,6 +704,15 @@ pub async fn run() -> Result<()> {
         },
     )?);
     let use_funding = std::env::var("QUOTE_USE_FUNDING").is_ok_and(|v| v == "1");
+    let edge_bps = u16::try_from(var_or(
+        "QUOTE_EDGE_BPS",
+        u64::from(pricing::cap::DEFAULT_EDGE_BPS),
+    )?)
+    .context("QUOTE_EDGE_BPS is in bps")?;
+    let payer_limits = (
+        var_or("PAYER_MIN_LAMPORTS", keeper::PAYER_MIN_LAMPORTS)?,
+        var_or("PAYER_TOPUP_LAMPORTS", keeper::PAYER_TOPUP_LAMPORTS)?,
+    );
     let cross_checked = PRODUCTS
         .iter()
         .any(|p| std::env::var(format!("ONCHAIN_TOKEN_{}", p.symbol)).is_ok());
@@ -632,7 +743,10 @@ pub async fn run() -> Result<()> {
     let l1_send = std::env::var("L1_SEND_URL").unwrap_or_else(|_| l1_url.clone());
     let reporter_json = var("REPORTER_KEYPAIR_JSON")?;
     let keeper_key = Keypair::from_json(&var("KEEPER_KEYPAIR_JSON")?)?;
-    let shared = Arc::new(Shared::default());
+    let shared = Arc::new(Shared {
+        edge_bps,
+        ..Shared::default()
+    });
 
     tokio::spawn(market_loop(
         shared.clone(),
@@ -729,6 +843,19 @@ pub async fn run() -> Result<()> {
         async move {
             let mut scheduled = HashSet::new();
             loop {
+                // Before anything that commits: a payer at its rent cannot.
+                if let Err(error) = payer_pass(
+                    &shared,
+                    &program,
+                    &l1_sender,
+                    &er,
+                    &keeper_key,
+                    payer_limits,
+                )
+                .await
+                {
+                    shared.note(format!("keeper: fee payer: {error:#}"));
+                }
                 match owners(&l1, &program).await {
                     Ok(found) => {
                         if let Err(error) = keeper_pass(
@@ -800,9 +927,12 @@ pub async fn run() -> Result<()> {
                 .collect();
             json!({
                 "service": "bufferd",
-                "attribution": "Powered by CoinGecko",
+                "attribution": "Data by CoinGecko API (https://www.coingecko.com/en/api)",
                 "coingecko": budget.status(),
+                "edgeBps": for_status.edge_bps,
                 "market": market,
+                "quotes": *for_status.quotes.lock().expect("quotes lock"),
+                "feePayer": *for_status.payer.lock().expect("payer lock"),
                 "reporters": reporters,
                 "hedge": *for_status.hedge.lock().expect("hedge lock"),
                 "log": *for_status.log.lock().expect("log lock"),

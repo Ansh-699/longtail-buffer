@@ -9,10 +9,12 @@
 //! holding of the asset worth the position's Black-76 delta, less a cost on
 //! every unit traded. `--hedge-hours` rebalances more often when the bars
 //! allow it. Funding paid on a perp hedge is not modelled.
+//!
+//! [`sweep`] runs the same history once per edge (`--edges`), which is how
+//! the table in `docs/backtest.md` was made.
 
 use anyhow::{anyhow, bail, Result};
 use pricing::{cap, mark, vol};
-use serde::Deserialize;
 
 #[derive(Clone, Debug)]
 pub struct Params {
@@ -20,6 +22,11 @@ pub struct Params {
     /// 0.10 for a 10% buffer.
     pub buffer: f64,
     pub protocol_fee_bps: u16,
+    /// The pool's own edge in bps (`pricing::cap::edge`).
+    pub edge_bps: u16,
+    /// Quote at the worst of three volatilities (the product), or at the
+    /// estimate alone (to show what the margin costs).
+    pub vol_margin: bool,
     pub max_cap_bps: u16,
     /// Pool utilisation assumed when pricing the edge, 0 to 1.
     pub utilisation: f64,
@@ -35,6 +42,8 @@ impl Default for Params {
             term_days: 30,
             buffer: 0.10,
             protocol_fee_bps: 10,
+            edge_bps: cap::DEFAULT_EDGE_BPS,
+            vol_margin: true,
             max_cap_bps: 5_000,
             utilisation: 0.0,
             hedge_cost: 0.0005,
@@ -50,6 +59,8 @@ pub struct Outcome {
     pub expiry_time: i64,
     pub sigma: f64,
     pub cap_bps: u16,
+    /// The fair cap that day: no edge, no margin.
+    pub fair_cap_bps: u16,
     /// Price at expiry over price at the start.
     pub q: f64,
     pub pool_unhedged: f64,
@@ -72,6 +83,8 @@ pub struct Report {
     pub outcomes: Vec<Outcome>,
     /// Days on which the quote was zero (cap under 2%).
     pub unquoted: usize,
+    /// The fair cap of each unquoted day.
+    pub unquoted_fair_bps: Vec<u16>,
     pub months: Vec<Month>,
 }
 
@@ -92,6 +105,39 @@ impl Report {
         let mut caps: Vec<f64> = self.outcomes.iter().map(|o| f64::from(o.cap_bps)).collect();
         caps.extend(std::iter::repeat_n(0.0, self.unquoted));
         median(&mut caps)
+    }
+
+    /// Median fair cap in bps over every day, quoted or not.
+    pub fn median_fair_cap_bps(&self) -> Option<f64> {
+        let mut caps: Vec<f64> = self
+            .outcomes
+            .iter()
+            .map(|o| f64::from(o.fair_cap_bps))
+            .chain(self.unquoted_fair_bps.iter().map(|&bps| f64::from(bps)))
+            .collect();
+        median(&mut caps)
+    }
+
+    /// Share of days on which a cap was quoted.
+    pub fn quoted_share(&self) -> f64 {
+        let days = self.outcomes.len() + self.unquoted;
+        if days == 0 {
+            0.0
+        } else {
+            self.outcomes.len() as f64 / days as f64
+        }
+    }
+
+    /// Mean result per position, as a share of notional: `(unhedged, hedged)`.
+    pub fn mean(&self) -> Option<(f64, f64)> {
+        let n = self.outcomes.len() as f64;
+        let (unhedged, hedged) = self.total();
+        (n > 0.0).then(|| (unhedged / n, hedged / n))
+    }
+
+    /// The worst single position of the hedged pool, as a share of notional.
+    pub fn worst_hedged(&self) -> Option<f64> {
+        self.outcomes.iter().map(|o| o.pool_hedged).reduce(f64::min)
     }
 
     /// Sum of the pool's result over all positions, per unit of notional
@@ -185,7 +231,7 @@ pub fn simulate(times: &[i64], closes: &[f64], params: &Params) -> Result<Report
     let per_day = bars_per_day(times)?;
     let term_bars = params.term_days * per_day;
     let t = params.term_days as f64 / 365.0;
-    let edge = cap::edge(params.protocol_fee_bps, params.utilisation);
+    let edge = cap::edge(params.protocol_fee_bps, params.edge_bps, params.utilisation);
     let fee = f64::from(params.protocol_fee_bps) / 10_000.0;
     let mut report = Report {
         bars_per_day: per_day,
@@ -197,9 +243,15 @@ pub fn simulate(times: &[i64], closes: &[f64], params: &Params) -> Result<Report
         let open = closes[start];
         let sigma = vol::sigma_from_bars(&closes[..=start], per_day)
             .ok_or_else(|| anyhow!("no volatility at bar {start}"))?;
-        let cap_bps = cap::quote_bps(sigma, t, params.buffer, 0.0, edge, params.max_cap_bps);
+        let fair_cap_bps = cap::fair_bps(sigma, t, params.buffer, 0.0, params.max_cap_bps);
+        let cap_bps = if params.vol_margin {
+            cap::quote_bps(sigma, t, params.buffer, 0.0, edge, params.max_cap_bps)
+        } else {
+            cap::cap_bps(sigma, t, params.buffer, 0.0, edge, params.max_cap_bps)
+        };
         if cap_bps == 0 {
             report.unquoted += 1;
+            report.unquoted_fair_bps.push(fair_cap_bps);
             start += per_day;
             continue;
         }
@@ -232,6 +284,7 @@ pub fn simulate(times: &[i64], closes: &[f64], params: &Params) -> Result<Report
             expiry_time: times[expiry],
             sigma,
             cap_bps,
+            fair_cap_bps,
             q,
             pool_unhedged: unhedged,
             pool_hedged: unhedged + hedge,
@@ -255,22 +308,83 @@ pub fn simulate(times: &[i64], closes: &[f64], params: &Params) -> Result<Report
     Ok(report)
 }
 
-/// The `prices` rows of CoinGecko's `/coins/{id}/market_chart`:
-/// `[milliseconds, price]`.
-#[derive(Deserialize)]
-pub struct MarketChart {
-    pub prices: Vec<(f64, f64)>,
+/// One row of the edge table: the same history quoted at one edge.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Row {
+    pub edge_bps: u16,
+    pub vol_margin: bool,
+    /// Days, quoted or not.
+    pub days: usize,
+    pub median_fair_cap_bps: f64,
+    /// Unquoted days count as zero.
+    pub median_cap_bps: f64,
+    pub quoted_share: f64,
+    /// Mean per position as a share of notional; `None` with no position.
+    pub unhedged_mean: Option<f64>,
+    pub hedged_mean: Option<f64>,
+    pub hedged_worst: Option<f64>,
 }
 
-impl MarketChart {
-    /// Unix seconds and closes, dropping rows without a positive price.
-    pub fn bars(&self) -> (Vec<i64>, Vec<f64>) {
-        self.prices
-            .iter()
-            .filter(|(_, price)| price.is_finite() && *price > 0.0)
-            .map(|(ms, price)| ((ms / 1000.0) as i64, *price))
-            .unzip()
+/// Replays the same closes once per edge in `edges`, with the volatility
+/// margin on and, when `with_no_margin`, off as well.
+pub fn sweep(
+    times: &[i64],
+    closes: &[f64],
+    params: &Params,
+    edges: &[u16],
+    with_no_margin: bool,
+) -> Result<Vec<Row>> {
+    let margins: &[bool] = if with_no_margin {
+        &[true, false]
+    } else {
+        &[true]
+    };
+    let mut rows = vec![];
+    for &vol_margin in margins {
+        for &edge_bps in edges {
+            let params = Params {
+                edge_bps,
+                vol_margin,
+                ..params.clone()
+            };
+            let report = simulate(times, closes, &params)?;
+            rows.push(Row {
+                edge_bps,
+                vol_margin,
+                days: report.outcomes.len() + report.unquoted,
+                median_fair_cap_bps: report.median_fair_cap_bps().unwrap_or(0.0),
+                median_cap_bps: report.median_cap_bps().unwrap_or(0.0),
+                quoted_share: report.quoted_share(),
+                unhedged_mean: report.mean().map(|m| m.0),
+                hedged_mean: report.mean().map(|m| m.1),
+                hedged_worst: report.worst_hedged(),
+            });
+        }
     }
+    Ok(rows)
+}
+
+/// `rows` as a Markdown table. Only derived statistics: no price, no date.
+pub fn table(rows: &[Row]) -> String {
+    let pct = |v: Option<f64>| v.map_or("n/a".to_string(), |v| format!("{:+.2}%", v * 100.0));
+    let mut out = String::from(
+        "| Edge (bps) | Vol margin | Median fair cap | Median quoted cap | Days quoted | Unhedged pool, mean | Hedged pool, mean | Hedged worst position |\n\
+         | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: |\n",
+    );
+    for row in rows {
+        out.push_str(&format!(
+            "| {} | {} | {:.1}% | {:.1}% | {:.0}% | {} | {} | {} |\n",
+            row.edge_bps,
+            if row.vol_margin { "on" } else { "off" },
+            row.median_fair_cap_bps / 100.0,
+            row.median_cap_bps / 100.0,
+            row.quoted_share * 100.0,
+            pct(row.unhedged_mean),
+            pct(row.hedged_mean),
+            pct(row.hedged_worst),
+        ));
+    }
+    out
 }
 
 #[cfg(test)]
@@ -429,12 +543,75 @@ mod tests {
     }
 
     #[test]
+    fn a_larger_edge_quotes_lower_caps_on_fewer_days() {
+        // Noisy history: volatility that moves, so some days fall under 2%.
+        let mut seed = 7u64;
+        let mut price = 100.0;
+        let times: Vec<i64> = (0..400).map(|d| 1_600_000_000 + d * 86_400).collect();
+        let closes: Vec<f64> = (0..400)
+            .map(|d| {
+                seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+                let u = (seed >> 11) as f64 / (1u64 << 53) as f64 - 0.5;
+                let loud = if (d / 60) % 2 == 0 { 0.06 } else { 0.02 };
+                price *= (u * 2.0 * loud).exp();
+                price
+            })
+            .collect();
+        let params = Params {
+            term_days: 30,
+            buffer: 0.10,
+            ..Params::default()
+        };
+        let rows = sweep(&times, &closes, &params, &[0, 35, 100, 300], true).unwrap();
+        assert_eq!(rows.len(), 8);
+        let (with, without) = rows.split_at(4);
+        for pair in with.windows(2).chain(without.windows(2)) {
+            assert!(pair[0].median_cap_bps >= pair[1].median_cap_bps, "{pair:?}");
+            assert!(pair[0].quoted_share >= pair[1].quoted_share, "{pair:?}");
+        }
+        for (m, n) in with.iter().zip(without) {
+            // The same days and the same fair caps; the margin only lowers the quote.
+            assert_eq!(
+                (m.days, m.median_fair_cap_bps),
+                (n.days, n.median_fair_cap_bps)
+            );
+            assert!(
+                m.median_cap_bps <= n.median_cap_bps && n.median_cap_bps <= n.median_fair_cap_bps
+            );
+            assert!(m.vol_margin && !n.vol_margin);
+        }
+        // Each row is the plain simulation at that edge.
+        let at_35 = simulate(
+            &times,
+            &closes,
+            &Params {
+                edge_bps: 35,
+                ..params.clone()
+            },
+        )
+        .unwrap();
+        assert_eq!(with[1].hedged_worst, at_35.worst_hedged());
+        assert_eq!(with[1].hedged_mean, at_35.mean().map(|m| m.1));
+        assert!((with[1].quoted_share - at_35.quoted_share()).abs() < 1e-15);
+        // The table has a header, a rule and one line per row, and no price.
+        let text = table(&rows);
+        assert_eq!(text.lines().count(), 2 + rows.len());
+        assert!(text.lines().nth(2).unwrap().starts_with("| 0 | on |"));
+        assert!(!text.contains("100.0"), "{text}");
+    }
+
+    #[test]
     fn quiet_markets_are_not_quoted() {
         let (times, closes) = path(24 * 45, 0.05 / 8_760f64.sqrt(), usize::MAX, 1.0);
         let report = simulate(&times, &closes, &params()).unwrap();
         assert_eq!((report.outcomes.len(), report.unquoted), (0, 9));
         assert_eq!(report.median_cap_bps(), Some(0.0));
         assert!(report.months.is_empty());
+        assert_eq!(
+            (report.quoted_share(), report.mean(), report.worst_hedged()),
+            (0.0, None, None)
+        );
+        assert_eq!(report.unquoted_fair_bps.len(), 9);
     }
 
     #[test]
@@ -463,9 +640,12 @@ mod tests {
         assert_eq!(bars_per_day(&[0, 86_400, 172_800]).unwrap(), 1);
         assert!(bars_per_day(&[5]).is_err());
         assert!(simulate(&[0, 1], &[1.0], &params()).is_err());
-        let chart: MarketChart =
-            serde_json::from_str(r#"{"prices": [[1700000000000, 10.5], [1700003600000, 0], [1700007200000, 11]], "market_caps": []}"#)
-                .unwrap();
+        // The kit's decoder reads the chart the command is given.
+        let chart = feed_kit::client::MarketChart::from_json(
+            &serde_json::from_str(r#"{"prices": [[1700000000000, 10.5], [1700003600000, 0], [1700007200000, 11]], "market_caps": [], "total_volumes": []}"#)
+                .unwrap(),
+        )
+        .unwrap();
         assert_eq!(
             chart.bars(),
             (vec![1_700_000_000, 1_700_007_200], vec![10.5, 11.0])
