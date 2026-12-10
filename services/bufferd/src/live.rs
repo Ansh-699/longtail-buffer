@@ -162,4 +162,3 @@ async fn derivatives_carry_both_assets_perpetuals_with_funding_and_open_interest
         assert!(drift.is_finite() && drift.abs() <= pricing::cap::MAX_DRIFT);
     }
 }
-
