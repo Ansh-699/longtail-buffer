@@ -15,6 +15,9 @@ jobs:
     runs-on: ubuntu-24.04
     env:
       CARGO_INCREMENTAL: "0"
+      # The delegation tests must run against MagicBlock's real program,
+      # found in the validator package installed below, or fail.
+      REQUIRE_REAL_DLP: "1"
     steps:
       - uses: actions/checkout@v4
         with:
@@ -52,6 +55,7 @@ jobs:
       - name: Build the program and run it in LiteSVM (fails when the client fixtures are stale)
         working-directory: buffer
         run: |
+          npm i -g @magicblock-labs/ephemeral-validator@2.0.3
           cargo build-sbf --manifest-path programs/buffer/Cargo.toml --features bpf-entrypoint --sbf-out-dir target/deploy
           cargo test -p buffer --features runtime-tests
 
@@ -59,3 +63,9 @@ jobs:
         run: |
           (cd rollup-kit && pnpm install --frozen-lockfile)
           cd buffer && pnpm install --frozen-lockfile && pnpm typecheck && pnpm test
+
+      - name: The app builds, carries the attribution and ships no secret
+        working-directory: buffer
+        run: |
+          pnpm build && bash scripts/check-bundle.sh
+          (pnpm start -p 3917 &) && sleep 5 && node scripts/check-attribution.mjs http://127.0.0.1:3917

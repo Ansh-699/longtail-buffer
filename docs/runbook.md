@@ -2,12 +2,23 @@
 
 For whoever runs `bufferd` and holds the admin and guardian keys. Nothing here has been exercised on a cluster yet; the cases come from the program's tests.
 
+## Rehearse on a local rollup first
+
+`scripts/local-e2e.mjs` runs the whole path against a local Solana validator and a local MagicBlock rollup (MagicBlock's own validators, from `@magicblock-labs/ephemeral-validator` 2.0.3), from fresh wallets to USDC back on the mainnet layer. It needs about 10 GB free and nothing beyond the two validators; it has not been run yet.
+
+```sh
+ID=$(solana-keygen pubkey <a throwaway keypair>)
+BUFFER_PROGRAM_ID=$ID cargo build-sbf --manifest-path programs/buffer/Cargo.toml --features bpf-entrypoint --sbf-out-dir target/deploy
+../rollup-kit/scripts/local-rollup.sh "$ID=target/deploy/buffer.so" -- node scripts/local-e2e.mjs --program "$ID" --l1 localnet --er er-local --send
+# add --fixing for a position through the full 30 minute fixing, --crank to try the Hydra crank too
+```
+
 ## Start
 
 1. Deploy and initialise: `node scripts/deploy.mjs` prints the commands; `node scripts/init.mjs --send ...` runs the setup.
 2. Fund the keeper and the reporter with a little SOL on both layers. The treasury wallet needs an account (`OpenAccount`) before `CollectFees`.
-3. Fill the environment from `.env.example` and run `bufferd run`. It creates the board if there is none, and lists nothing until it has a volatility estimate (the first `market_chart` call) and the pool has capital.
-4. `GET /status` shows the CoinGecko budget, each asset's price and volatility, each reporter's state, the hedge book and the last hundred log lines. `GET /healthz` answers 503 once no price post has landed for 30 seconds.
+3. Fill the environment from `.env.example` (choose `QUOTE_EDGE_BPS` from `docs/backtest.md`) and run `bufferd run`. It creates the board if there is none, and lists nothing until it has a volatility estimate (the first `market_chart` call) and the pool has capital.
+4. `GET /status` shows the CoinGecko budget, each asset's price and volatility, the edge in use (`edgeBps`, from `QUOTE_EDGE_BPS`), the fair cap beside the quoted cap for every open series and tier (`quotes`), the fee payer's rollup balance (`feePayer`), each reporter's state, the hedge book and the last hundred log lines. `GET /healthz` answers 503 once no price post has landed for 30 seconds.
 
 ## Stop everything
 
@@ -35,7 +46,7 @@ Stopping `bufferd` stops price posts. Within ten seconds nothing can be bought o
 
 **A withdrawal was requested and nothing arrived.** Send `PayWithdrawal` for the owner (anyone can; the keeper retries every 10 seconds). If it pays nothing, the amount is a gain the last checkpoint does not cover yet: it is paid after the next one. If it fails with `CheckpointAhead`, a checkpoint is half committed; wait for it to finish.
 
-**The keeper's commits fail.** The checkpoint account pays commit fees and sponsors the board and the cranks out of its own lamports in the rollup. Top it up (a delegated lamports transfer; `feed_kit::topup` has the instruction, not wired into `bufferd`).
+**The keeper's commits fail.** The checkpoint account pays commit fees and sponsors the board and the cranks out of its own lamports in the rollup, and one down to its rent cannot commit at all (`InsufficientFundsForRent`, seen on the local rollup). `scripts/init.mjs` sends the first top-up (`--payer-float`, default 0.25 SOL); after that the keeper tops it up from its own mainnet balance whenever the rollup balance is under `PAYER_MIN_LAMPORTS` (default 0.05 SOL), by `PAYER_TOPUP_LAMPORTS` (default 0.25 SOL), keeping 0.1 SOL for its own fees. `GET /status` shows `feePayer.rollupLamports` and the last top-up; `feePayer.warning` says when the keeper itself needs funding. To top up by hand, send the kit's `topUp(payer, checkpoint, lamports)` on mainnet (`scripts/local-e2e.mjs` shows it).
 
 **The pool cannot back new positions (`PoolUtilisation`, `PoolCash`).** Working as intended: locked capital is at the limit. More pool capital or expiring series free it.
 
@@ -49,4 +60,4 @@ Stopping `bufferd` stops price posts. Within ten seconds nothing can be bought o
 | keeper | list series, create the board and cranks, run checkpoints | list over a series people hold; finish a checkpoint with accounts unwritten |
 | relayer (Worker) | pay for `OpenAccount` and `Deposit` of the signed-in user | sign anything else |
 
-A stolen reporter key is the worst case. It cannot take the pool in one transaction, but inside the program's bounds it can walk a price over many posts, fill a colluding buyer's exit at up to half the position's lock above its payoff, and mark the pool's share price high or low for a colluding provider. Repeated, that drains the pool. If the reporter key is in doubt: the guardian pauses trading at once (that stops new positions and pool moves, so the loop has nothing new to work with; fills of exits already requested still go through), then the admin replaces the key with `SetRoles`.
+A stolen reporter key is the worst case. It cannot take the pool in one transaction, but inside the program's bounds it can walk a price over many posts, fill a colluding buyer's exit above its payoff (by nothing at purchase, growing to half the position's lock after 15 days), and mark the pool's share price high or low for a colluding provider. Repeated, that drains the pool. If the reporter key is in doubt: the guardian pauses trading at once (that stops new positions and pool moves, so the loop has nothing new to work with; fills of exits already requested still go through), then the admin replaces the key with `SetRoles`.

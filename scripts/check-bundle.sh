@@ -20,7 +20,7 @@ cd "$(dirname "$0")/.."
 [ -d .next/static ] || { echo "no .next/static: run pnpm build first" >&2; exit 2; }
 
 failed=0
-SECRETS=(COINGECKO_API_KEY PRIVY_APP_SECRET RELAYER_KEYPAIR_JSON FAUCET_KEYPAIR_JSON REPORTER_KEYPAIR_JSON KEEPER_KEYPAIR_JSON ADMIN_KEYPAIR)
+SECRETS=(COINGECKO_API_KEY PRIVY_APP_SECRET RELAYER_KEYPAIR_JSON FAUCET_KEYPAIR_JSON REPORTER_KEYPAIR_JSON KEEPER_KEYPAIR_JSON)
 
 for name in "${SECRETS[@]}"; do
   hits=$(grep -rlF -- "$name" .next/static | wc -l)

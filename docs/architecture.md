@@ -73,7 +73,8 @@ Buy:    lock = ceil(notional * c);  fee = notional * protocol_fee (paid by the p
                   pool.cash >= lock + fee, locked <= util_max * (cash + locked)
 Close:  user.cash += payout;  pool.cash += notional + lock - payout;  escrow and locked released
         payout = payoff at the fixing | notional (fallback) | the fill value (early exit)
-Exit ceiling: min(payoff at the board price + lock / 2, notional + lock)
+Exit ceiling: min(payoff at the board price + lock / 2 * min(1, age / 15 days), notional + lock)
+        age = now - purchase, from the position's `life` (expiry - purchase time, in its pad bytes)
 NAV = cash + locked + escrow - liability, liability = the board's mark held in [min_liability, locked + escrow]
 ```
 
@@ -102,6 +103,11 @@ Everything derived from CoinGecko data (prices, volatility, drift, caps, fixing 
 Because the board can vanish (a rollup restart), nothing depends on it surviving: each board entry carries the id of the listing it belongs to and counts as empty for any other; a settled series whose fixing is gone is sampled and finalised again before anyone is paid; a series that was fixed once never falls back.
 
 The reporter is trusted only inside bounds the program checks: a price may move 0.5% plus 0.1% a second (10% at most), a cap may not exceed the series' limit, an exit fill may not exceed the ceiling above or undercut the owner's minimum, and the pool mark must lie between the least and the most the pool can owe.
+
+Why those two bounds and not tighter (measured in `services/bufferd/src/quoter.rs` tests, against Black-76 marks from the pricing crate at 60 to 120% volatility, the caps the quoter would post, prices 30% either side and every age):
+
+* **Exit fills.** A fresh position is worth no more than its payoff at the board price unless volatility has fallen since the purchase, so the time-value allowance starts at nothing and reaches half the lock after 15 days. A reporter colluding with a buyer can then take at most half a lock per position per 15 days, where before the ramp it could take half a lock from every buy and immediate exit. Honest fills are never capped while volatility is unchanged or higher; after a quarter less volatility they are capped by under 6% of the lock, and after volatility halves at once by under 30% of the lock, only before the ramp ends (the request then stays open, or settles at expiry). Late in a position's life an honest mark sits over a quarter of the lock above the payoff, so half a lock is not slack.
+* **The pool mark.** Without a volatility the program can bound a position's value only by its floor (the buffer) and everything held for it; honest marks reach within 1% of both. A tighter check needs the reporter's own volatility, so it would check nothing. The remaining exposure is operational: a reporter key that marks the pool wrong while a colluding provider deposits or redeems. Redemptions wait `redeem_delay_s` and are paid from free cash only; the guardian's pause stops pool moves.
 
 ## bufferd
 
