@@ -70,6 +70,11 @@ describe("what the relayer pays for", () => {
     expect(await reason(await wire(owner.address, [deposit], [owner]))).toMatch(/fee payer/);
     expect(await reason(await wire(relayer.address, [deposit], []))).toMatch(/not signed/);
     expect(await reason(new Uint8Array([1, 2, 3]))).toMatch(/not a transaction/);
+    // Bytes in the owner's signature slot that are not the owner's signature
+    // of this message: the slot follows the count byte and the relayer's.
+    const forged = await wire(relayer.address, [deposit], [owner]);
+    forged.set(new Uint8Array(await crypto.subtle.sign("Ed25519", stranger.keyPair.privateKey, new Uint8Array(8))), 1 + 64);
+    expect(await reason(forged)).toMatch(/not signed/);
   });
 
   it("refuses another wallet's account", async () => {

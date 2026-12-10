@@ -54,14 +54,6 @@ function settings(data: Data, s: Settings) {
   return data.u16(s.protocolFeeBps).u16(s.exitSpreadBps).u16(s.utilMaxBps).u64(s.withdrawFee).u32(s.redeemDelayS);
 }
 
-/** A signed 32-bit little-endian integer, which `Data` has no method for. */
-function i32(value: number): Uint8Array {
-  if (!Number.isInteger(value) || value < -(2 ** 31) || value >= 2 ** 31) throw new RangeError(`out of i32 range: ${value}`);
-  const bytes = new Uint8Array(4);
-  new DataView(bytes.buffer).setInt32(0, value, true);
-  return bytes;
-}
-
 export class BufferProgram {
   readonly program: Address;
   readonly mint: Address;
@@ -231,7 +223,7 @@ export class BufferProgram {
 
   /** `price` and `confidence` in micro-dollars, `volBps` and `fwdBps` annualised. */
   postPrice(a: { reporter: Address; asset: number; price: Int; confidence: Int; publishTime: Int; volBps: number; fwdBps: number }): Instruction {
-    const data = new Data(OPCODE.POST_PRICE).u8(a.asset).i64(a.price).u64(a.confidence).i64(a.publishTime).u32(a.volBps).raw(i32(a.fwdBps));
+    const data = new Data(OPCODE.POST_PRICE).u8(a.asset).i64(a.price).u64(a.confidence).i64(a.publishTime).u32(a.volBps).i32(a.fwdBps);
     return this.ix(data, [rs(a.reporter), r(this.pdas.config), w(this.pdas.board)]);
   }
 

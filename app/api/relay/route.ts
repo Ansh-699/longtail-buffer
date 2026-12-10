@@ -9,9 +9,10 @@
  *
  * Not run against Privy or a cluster: there were no keys.
  */
-import { address, getBase64EncodedWireTransaction, getTransactionDecoder, partiallySignTransaction } from "@solana/kit";
+import { address } from "@solana/kit";
+import { coSign } from "rollup-kit-web";
 
-import { fromBase64, json, l1, need, program, signerFrom } from "@/worker/env.ts";
+import { fromBase64, json, l1, need, program, signerFrom, toBase64 } from "@/worker/env.ts";
 import { embeddedSolanaWallet, verifyAccessToken, type Jwk } from "@/worker/privy.ts";
 import { checkRelayTransaction } from "@/worker/relay.ts";
 
@@ -51,9 +52,10 @@ export async function POST(request: Request) {
 
     // One open per user needs no ledger here: the wallet is the caller's own
     // (Privy says so), and the program refuses to open its account twice.
-    const signed = await partiallySignTransaction([relayer.keyPair], getTransactionDecoder().decode(wire));
+    // Preflight on: a transaction that would fail costs the relayer nothing.
+    const signed = await coSign(wire, relayer);
     const signature = await l1()
-      .sendTransaction(getBase64EncodedWireTransaction(signed), { encoding: "base64", skipPreflight: false, preflightCommitment: "confirmed" })
+      .sendTransaction(toBase64(signed) as never, { encoding: "base64", skipPreflight: false, preflightCommitment: "confirmed" })
       .send();
     return json({ signature, kind: checked.kind });
   } catch (error) {

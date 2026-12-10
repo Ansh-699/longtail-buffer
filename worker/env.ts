@@ -21,3 +21,4 @@ export const program = () =>
   BufferProgram.at(address(need("NEXT_PUBLIC_BUFFER_PROGRAM_ID")), address(need("NEXT_PUBLIC_BUFFER_MINT")), address(need("NEXT_PUBLIC_MAGICBLOCK_VALIDATOR")));
 
 export const fromBase64 = (text: string) => Uint8Array.from(atob(text), (c) => c.charCodeAt(0));
+export const toBase64 = (bytes: Uint8Array) => btoa(String.fromCharCode(...bytes));
