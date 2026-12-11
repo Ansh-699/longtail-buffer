@@ -75,7 +75,7 @@ With `--crank` and the crank runner the script sends no `Sample`: it schedules t
 | The keeper's top-up of the checkpoint account, which started at 2,314,880 lamports in the rollup (under the 0.05 SOL floor) | 250,000,000 lamports with feed-kit's delegated lamports transfer, in the rollup 754 ms after bufferd started (its first pass) |
 | The board | created by the keeper in the same pass; the reporter's first price 7.3 s later |
 | A listing | the keeper's next pass after a 12,000 USDC pool deposit: a 30-day SOL series with 250 USDC of room (a 48th of the pool's value, the risk limit); the quoter's caps on the board within seconds |
-| Withdrawals that wait for a checkpoint | paid on mainnet 19.3 s after the last request: the keeper's checkpoint on one pass, its payout pass on the next (passes are 10 s apart). That keeper brought a checkpoint forward on every pass; it now waits until five minutes after the last one |
+| Withdrawals that wait for a checkpoint | paid on mainnet 19.3 s after the last request: the keeper's checkpoint on one pass, its payout pass on the next (passes are 10 s apart). That keeper brought a checkpoint forward on every pass; it now waits until five minutes after the last one (re-run, **local**: the checkpoint 300 s after the one before it, the requests paid 309.5 s after the last of them) |
 
 ## CoinGecko calls
 
