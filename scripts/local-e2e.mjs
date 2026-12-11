@@ -36,10 +36,11 @@
 //
 // Without --send it prints every instruction it would send and exits.
 //
-// Run on a local rollup on 10 Dec 2026 (ephemeral-validator 2.0.3): plain
-// 29 of 29, `--crank` 32 of 32; what it measured is in docs/cost.md.
-// `--fixing` needs about 15 GB free (the local validator's ledger grows
-// about 170 MB a minute) and has not run to its end on this machine.
+// Run on a local rollup (ephemeral-validator 2.0.3) on 11 Dec 2026: plain
+// 30 of 30, `--crank` 36 of 36, `--fixing` 33 of 33 and `--fixing --crank`
+// 39 of 39; what they measured is in docs/cost.md. `--fixing` runs about 33
+// minutes: give the launcher LOCAL_ROLLUP_MINUTES=35 (it then asks for about
+// 14.4 GB free; the local validator's ledger grows about 150 MB a minute).
 import { writeFileSync } from "node:fs";
 import { generateKeyPairSigner, lamports } from "@solana/kit";
 import { actionEscrowPda, addressBytes, DELEGATION_PROGRAM_ID, topUp, topUpRentPoolPda, transferInstruction } from "rollup-kit-web";

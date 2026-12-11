@@ -4,22 +4,25 @@ For whoever runs `bufferd` and holds the admin and guardian keys. Nothing here h
 
 ## Rehearse on a local rollup first
 
-`scripts/local-e2e.mjs` runs the whole path against a local Solana validator and a local MagicBlock rollup (MagicBlock's own validators, from `@magicblock-labs/ephemeral-validator` 2.0.3), from fresh wallets to USDC back on the mainnet layer. The rollup preallocates 8.1 GB, and `local-rollup.sh` refuses to start under 8.6 GB free. Run on 10 Dec 2026: what it checks and measures is in the README and `docs/cost.md`.
+`scripts/local-e2e.mjs` runs the whole path against a local Solana validator and a local MagicBlock rollup (MagicBlock's own validators, from `@magicblock-labs/ephemeral-validator` 2.0.3), from fresh wallets to USDC back on the mainnet layer. What it checks and measures is in the README and `docs/cost.md`.
 
 ```sh
-solana-keygen new --no-bip39-passphrase -o target/e2e/buffer-keypair.json   # throwaway; target/ is gitignored
+# throwaway keys; target/ is gitignored
+solana-keygen new --no-bip39-passphrase -o target/e2e/buffer-keypair.json
+solana-keygen new --no-bip39-passphrase -o target/e2e/authority.json   # the upgrade authority InitConfig requires
 ID=$(solana-keygen pubkey target/e2e/buffer-keypair.json)
+AUTH=target/e2e/authority.json
 BUFFER_PROGRAM_ID=$ID cargo build-sbf --manifest-path programs/buffer/Cargo.toml --features bpf-entrypoint --sbf-out-dir target/e2e
-../rollup-kit/scripts/local-rollup.sh "$ID=target/e2e/buffer.so" -- node scripts/local-e2e.mjs --program "$ID" --l1 localnet --er er-local --send
+../rollup-kit/scripts/local-rollup.sh "$ID=target/e2e/buffer.so@$AUTH" -- node scripts/local-e2e.mjs --program "$ID" --authority "$AUTH" --send
 # Hydra's crank runner beside the rollup, and the crank must sample on its own:
-LOCAL_ROLLUP_CRANKER=1 ../rollup-kit/scripts/local-rollup.sh "$ID=target/e2e/buffer.so" -- node scripts/local-e2e.mjs --program "$ID" --send --crank
-# a position through the whole 30 minute fixing (about 33 minutes; add --crank with the crank runner to have Hydra take every sample):
-../rollup-kit/scripts/local-rollup.sh "$ID=target/e2e/buffer.so" -- node scripts/local-e2e.mjs --program "$ID" --send --fixing
+LOCAL_ROLLUP_CRANKER=1 ../rollup-kit/scripts/local-rollup.sh "$ID=target/e2e/buffer.so@$AUTH" -- node scripts/local-e2e.mjs --program "$ID" --authority "$AUTH" --send --crank
+# a position through the whole 30 minute fixing, about 33 minutes (add LOCAL_ROLLUP_CRANKER=1 and --crank to have Hydra take every sample):
+LOCAL_ROLLUP_MINUTES=35 ../rollup-kit/scripts/local-rollup.sh "$ID=target/e2e/buffer.so@$AUTH" -- node scripts/local-e2e.mjs --program "$ID" --authority "$AUTH" --send --fixing
 ```
 
-Build into `target/e2e`, not `target/deploy`: the LiteSVM tests load `target/deploy/buffer.so` with the placeholder id.
+Load the program with `@<authority>`: a program loaded as `<id>=<so>` has upgrades disabled, and `InitConfig` refuses everyone. Build into `target/e2e`, not `target/deploy`: the LiteSVM tests load `target/deploy/buffer.so` with the placeholder id.
 
-`--fixing` needs far more disk than the 8.6 GB `local-rollup.sh` checks for: the local Solana validator's ledger grows about 170 MB a minute beside the rollup's 8.1 GB, so give the 33-minute run about 15 GB. With less, the rollup dies with `No space left on device` part way through (seen on 10 Dec 2026).
+Disk: the rollup writes 8.1 GB before it starts and the local Solana validator's ledger then grows about 0.1 to 0.17 GB a minute. `local-rollup.sh` asks for 8.1 GB plus 0.17 GB for each of `LOCAL_ROLLUP_MINUTES` (default 2) plus a 300 MB floor, so a run over two minutes must say how long it is: the fixing run needs about 14.4 GB free. A watchdog stops a run whose free space falls under the floor (the launcher exits 74, which is a full disk, not a failed check); without it the rollup died with `No space left on device` part way through (10 Dec 2026). One run at a time on a machine: a second caller waits for the first.
 
 ## Start
 
