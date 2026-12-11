@@ -12,7 +12,7 @@
 //! | `Checkpoint` | `"checkpoint"` | delegated | checkpoint state; fee payer and sponsor |
 //! | `Pool` | `"pool"` | delegated | cash, locked, escrow, shares, fees owed |
 //! | `SeriesTable` | `"series"` | delegated | 128 series |
-//! | `Board` | `"board"` | rollup only (ephemeral) | prices, caps, fixing, pool mark |
+//! | `Board` | `"board", nonce` | rollup only (ephemeral) | prices, caps, fixing, pool mark; the nonce kept by `Checkpoint` |
 //!
 //! **Modes.** `Config.validator` picks the mode at `InitConfig`. All zeros
 //! is local mode: nothing is delegated, the board is an ordinary program
@@ -109,7 +109,7 @@ pub fn process_instruction(
         PAY_WITHDRAWAL => custody::pay_withdrawal(program_id, accounts),
         RELEASE_ACCOUNT => custody::release_account(program_id, accounts),
         CLOSE_ACCOUNT => custody::close_account(program_id, accounts),
-        INIT_BOARD => board::init_board(program_id, accounts),
+        INIT_BOARD => board::init_board(program_id, accounts, data),
         POST_PRICE => board::post_price(program_id, accounts, data),
         POST_QUOTES => board::post_quotes(program_id, accounts, data),
         POST_POOL_MARK => board::post_pool_mark(program_id, accounts, data),

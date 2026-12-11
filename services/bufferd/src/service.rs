@@ -11,7 +11,7 @@
 //! | keeper | 10 s | the same, and mainnet's copies | listing, fixing, settlement, checkpoints, payouts, the fee payer's top-up |
 //! | hedger | 60 s | users, board | orders to the paper venue |
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -24,13 +24,13 @@ use feed_kit::{
     now_s,
     plan::{Plan, PlanKind},
     reference::Reading,
-    reporter::{Reporter, ReporterConfig},
+    reporter::{Reporter, ReporterConfig, ReporterStatus},
     rpc::Rpc,
     solana::{b58, pubkey, sign_transaction, Instruction, Keypair, Pubkey},
     status,
     topup::IN_FLIGHT,
 };
-use rollup_kit::reference::Caps;
+use rollup_kit::{magicblock::Nonce, reference::Caps};
 use serde_json::{json, Value};
 
 use crate::chain::{read, Program};
@@ -70,6 +70,9 @@ struct AssetData {
     drift: f64,
 }
 
+/// One asset's reporter and what it says about itself.
+type Posting = (&'static str, Arc<Mutex<ReporterStatus>>);
+
 #[derive(Default)]
 struct Shared {
     market: Mutex<HashMap<u8, AssetData>>,
@@ -85,6 +88,8 @@ struct Shared {
     /// When the last top-up was sent and the rollup balance then: in
     /// flight until the balance rises above it, or for `IN_FLIGHT`.
     payer_sent: Mutex<Option<(u64, u64)>>,
+    /// The reporters posting into the board in use, one per asset.
+    reporters: Mutex<Vec<Posting>>,
 }
 
 impl Shared {
@@ -108,6 +113,8 @@ impl Shared {
 
 /// Everything the quoter, the keeper and the hedger read in one pass.
 struct Chain {
+    /// The program naming the board the checkpoint account keeps.
+    program: Program,
     config: Config,
     checkpoint: Checkpoint,
     pool: Pool,
@@ -161,22 +168,22 @@ async fn load(program: &Program, l1: &Rpc, er: &Rpc, owners: &[Pubkey]) -> Resul
     let need = |data: Option<Vec<u8>>, what: &str| data.ok_or_else(|| anyhow!("{what} is missing"));
     let config: Config = read(&need(l1.account(&program.config).await?, "the config")?)?;
     let mut singles = er
-        .multiple_accounts(&[
-            program.checkpoint,
-            program.pool,
-            program.series,
-            program.board,
-        ])
+        .multiple_accounts(&[program.checkpoint, program.pool, program.series])
         .await?
         .into_iter();
     let mut next = |what: &str| need(singles.next().flatten(), what);
     let checkpoint: Checkpoint = read(&next("the checkpoint account")?)?;
     let pool: Pool = read(&next("the pool")?)?;
     let table: Box<SeriesTable> = Box::new(read(&next("the series table")?)?);
-    // The board is ephemeral: it may not exist yet, or not any more.
-    let board = match singles.next().flatten() {
-        Some(data) => read::<Board>(&data).ok().map(Box::new),
-        None => None,
+    // The board is ephemeral: it may not exist yet, or not any more. The
+    // checkpoint account names it.
+    let program = program.with_board(&checkpoint.board_nonce);
+    let board = match checkpoint.board_nonce {
+        [0, 0, 0, 0, 0, 0, 0, 0] => None,
+        _ => er
+            .account(&program.board)
+            .await?
+            .and_then(|data| read::<Board>(&data).ok().map(Box::new)),
     };
 
     let addresses: Vec<_> = owners.iter().map(|owner| program.user(owner)).collect();
@@ -221,6 +228,7 @@ async fn load(program: &Program, l1: &Rpc, er: &Rpc, owners: &[Pubkey]) -> Resul
         }
     }
     Ok(Chain {
+        program,
         config,
         checkpoint,
         pool,
@@ -230,6 +238,17 @@ async fn load(program: &Program, l1: &Rpc, er: &Rpc, owners: &[Pubkey]) -> Resul
         committed,
         committed_checkpoint,
     })
+}
+
+/// A creator's nonce: 8 random bytes, never all zeros (what the program
+/// keeps for "not made yet").
+fn new_nonce() -> Result<Nonce> {
+    use std::io::Read;
+    let mut nonce = [0; 8];
+    while nonce == [0; 8] {
+        std::fs::File::open("/dev/urandom")?.read_exact(&mut nonce)?;
+    }
+    Ok(nonce)
 }
 
 async fn send(rpc: &Rpc, key: &Keypair, instruction: Instruction) -> Result<String> {
@@ -380,6 +399,7 @@ async fn quoter_pass(
     let Some(board) = chain.board.as_deref() else {
         return Ok(());
     };
+    let program = &chain.program;
     let now = now_s() as i64;
     let reporter = key.pubkey();
 
@@ -549,16 +569,19 @@ async fn keeper_pass(
     er: &Rpc,
     key: &Keypair,
     owners: &[Pubkey],
-    scheduled: &mut HashSet<(u8, u32)>,
 ) -> Result<()> {
     let chain = load(program, l1, er, owners).await?;
+    let program = &chain.program;
     let now = now_s() as i64;
     let keeper = key.pubkey();
     let Some(board) = chain.board.as_deref() else {
-        send(er, key, program.init_board(&keeper))
-            .await
-            .context("InitBoard")?;
-        shared.note("keeper: created the board".into());
+        // At a fresh nonce: one someone funded is refused (AddressTaken)
+        // and the next pass tries another. The program leaves a board the
+        // checkpoint account names alone while it exists.
+        let nonce = new_nonce()?;
+        let ix = program.init_board(&keeper, &nonce, &chain.checkpoint.board_nonce);
+        let signature = send(er, key, ix).await.context("InitBoard")?;
+        shared.note(format!("keeper: InitBoard {signature}"));
         return Ok(());
     };
     let mut actions = keeper::listings(
@@ -573,9 +596,7 @@ async fn keeper_pass(
             })
         },
     );
-    actions.extend(keeper::fixings(now, &chain.table, board, |slot, id| {
-        scheduled.contains(&(slot, id))
-    }));
+    actions.extend(keeper::fixings(now, &chain.table, board));
     actions.extend(keeper::settlements(&chain.table, board, &chain.users));
     actions.extend(keeper::checkpoint(now, &chain.checkpoint, &chain.users));
     if let Some(committed) = &chain.committed_checkpoint {
@@ -602,9 +623,11 @@ async fn keeper_pass(
                     *max_notional,
                 ),
             ),
-            Action::ScheduleSample { slot, series_id } => {
-                (er, program.schedule_sample(&keeper, *slot, *series_id))
-            }
+            // At a fresh nonce, as the board.
+            Action::ScheduleSample { slot, series_id } => (
+                er,
+                program.schedule_sample(&keeper, *slot, *series_id, &new_nonce()?),
+            ),
             Action::Sample { slot } => (er, program.sample(*slot)),
             Action::Finalize { slot } => (er, program.finalize(*slot)),
             Action::Settle { owner, index } => (er, program.settle_position(owner, *index)),
@@ -615,11 +638,7 @@ async fn keeper_pass(
         };
         match send(rpc, key, ix).await {
             Ok(signature) => {
-                // Sent, not confirmed: the next pass reads what landed. A
-                // crank is asked for once per listing either way.
-                if let Action::ScheduleSample { slot, series_id } = &action {
-                    scheduled.insert((*slot, *series_id));
-                }
+                // Sent, not confirmed: the next pass reads what landed.
                 if !matches!(action, Action::Sample { .. }) {
                     shared.note(format!("keeper: {action:?} {signature}"));
                 }
@@ -707,6 +726,108 @@ async fn hedger_pass(
     Ok(())
 }
 
+/// Starts the reporters against the board the checkpoint account names,
+/// once there is one, and again at the new address when it moves (a rollup
+/// restart dropped it and the keeper made another at a fresh nonce).
+async fn reporters_loop(
+    shared: Arc<Shared>,
+    program: Program,
+    er_url: String,
+    reporter_json: String,
+    configs: Vec<(Product, ReporterConfig)>,
+) {
+    let Ok(er) = Rpc::new(&er_url) else {
+        return shared.note(format!("reporters: no RPC at {er_url}"));
+    };
+    let mut running: Option<(Pubkey, Vec<tokio::task::JoinHandle<()>>)> = None;
+    loop {
+        let named = er.account(&program.checkpoint).await.map(|data| {
+            data.and_then(|data| read::<Checkpoint>(&data).ok())
+                .map(|checkpoint| checkpoint.board_nonce)
+                .filter(|nonce| *nonce != [0; 8])
+        });
+        match named {
+            Ok(Some(nonce))
+                if running
+                    .as_ref()
+                    .is_none_or(|(board, _)| *board != program.board_at(&nonce)) =>
+            {
+                for task in running.take().map(|(_, tasks)| tasks).unwrap_or_default() {
+                    task.abort();
+                }
+                let program = program.with_board(&nonce);
+                match start_reporters(&shared, program, &er_url, &reporter_json, &configs) {
+                    Ok(tasks) => {
+                        shared.note(format!(
+                            "reporters: posting into the board {}",
+                            b58(&program.board)
+                        ));
+                        running = Some((program.board, tasks));
+                    }
+                    Err(error) => shared.note(format!("reporters: {error:#}")),
+                }
+            }
+            Ok(_) => {}
+            Err(error) => shared.note(format!("reporters: the checkpoint account: {error:#}")),
+        }
+        tokio::time::sleep(Duration::from_secs(5)).await;
+    }
+}
+
+fn start_reporters(
+    shared: &Arc<Shared>,
+    program: Program,
+    er_url: &str,
+    reporter_json: &str,
+    configs: &[(Product, ReporterConfig)],
+) -> Result<Vec<tokio::task::JoinHandle<()>>> {
+    let mut statuses = vec![];
+    let mut tasks = vec![];
+    for (product, config) in configs.iter().cloned() {
+        let offset =
+            core::mem::offset_of!(Board, assets) + product.asset as usize * size_of::<AssetPrice>();
+        let reporter = Arc::new(Reporter::new(
+            er_url,
+            er_url,
+            Keypair::from_json(reporter_json)?,
+            program.board,
+            offset,
+            config,
+        )?);
+        statuses.push((product.symbol, reporter.status()));
+        let key = Keypair::from_json(reporter_json)?.pubkey();
+        let expect_primary = std::env::var(format!("ONCHAIN_TOKEN_{}", product.symbol)).is_ok();
+        let (for_reading, for_post) = (shared.clone(), shared.clone());
+        tasks.push(tokio::spawn(reporter.run(
+            move || {
+                let data = for_reading.asset(product.asset);
+                async move {
+                    Ok::<Reading, anyhow::Error>(market::reading(
+                        data.primary,
+                        data.reference,
+                        expect_primary,
+                    ))
+                }
+            },
+            move |post| {
+                let data = for_post.asset(product.asset);
+                let vol_bps = data.vol.map_or(0, |(_, bps)| bps);
+                program.post_price(
+                    &key,
+                    product.asset,
+                    post.value,
+                    post.confidence,
+                    post.publish_time,
+                    vol_bps,
+                    market::fwd_bps(data.drift),
+                )
+            },
+        )));
+    }
+    *shared.reporters.lock().expect("reporters lock") = statuses;
+    Ok(tasks)
+}
+
 pub async fn run() -> Result<()> {
     let plan = Plan::from_env()?;
     let kind = plan.kind;
@@ -771,9 +892,10 @@ pub async fn run() -> Result<()> {
         use_funding,
     ));
 
-    // One feed-kit reporter per asset: it posts every few seconds while the
-    // source is fresh and stops, saying why, when it is not.
-    let mut reporters = vec![];
+    // One feed-kit reporter per asset, posting into the board the
+    // checkpoint account names: it posts every few seconds while the source
+    // is fresh and stops, saying why, when it is not.
+    let mut configs = vec![];
     let mut max_silence_s = MAX_SILENCE_S;
     for product in PRODUCTS {
         let config = ReporterConfig {
@@ -783,46 +905,16 @@ pub async fn run() -> Result<()> {
         };
         // At least twice the longest a reporter waits between posts.
         max_silence_s = max_silence_s.max(2 * config.post_when_age_s);
-        let offset =
-            core::mem::offset_of!(Board, assets) + product.asset as usize * size_of::<AssetPrice>();
-        let reporter = Arc::new(Reporter::new(
-            &er_url,
-            &er_url,
-            Keypair::from_json(&reporter_json)?,
-            program.board,
-            offset,
-            config,
-        )?);
-        reporters.push((product.symbol, reporter.status()));
-        let key = Keypair::from_json(&reporter_json)?.pubkey();
-        let expect_primary = std::env::var(format!("ONCHAIN_TOKEN_{}", product.symbol)).is_ok();
-        let (for_reading, for_post) = (shared.clone(), shared.clone());
-        tokio::spawn(reporter.run(
-            move || {
-                let data = for_reading.asset(product.asset);
-                async move {
-                    Ok::<Reading, anyhow::Error>(market::reading(
-                        data.primary,
-                        data.reference,
-                        expect_primary,
-                    ))
-                }
-            },
-            move |post| {
-                let data = for_post.asset(product.asset);
-                let vol_bps = data.vol.map_or(0, |(_, bps)| bps);
-                program.post_price(
-                    &key,
-                    product.asset,
-                    post.value,
-                    post.confidence,
-                    post.publish_time,
-                    vol_bps,
-                    market::fwd_bps(data.drift),
-                )
-            },
-        ));
+        configs.push((product, config));
     }
+    Keypair::from_json(&reporter_json)?;
+    tokio::spawn(reporters_loop(
+        shared.clone(),
+        program,
+        er_url.clone(),
+        reporter_json.clone(),
+        configs,
+    ));
 
     let quoter = {
         let (shared, key) = (shared.clone(), Keypair::from_json(&reporter_json)?);
@@ -860,7 +952,6 @@ pub async fn run() -> Result<()> {
             Rpc::new(&er_url)?,
         );
         async move {
-            let mut scheduled = HashSet::new();
             loop {
                 // Before anything that commits: a payer at its rent cannot.
                 if let Err(error) = payer_pass(
@@ -877,16 +968,9 @@ pub async fn run() -> Result<()> {
                 }
                 match owners(&l1, &program).await {
                     Ok(found) => {
-                        if let Err(error) = keeper_pass(
-                            &shared,
-                            &program,
-                            &l1_sender,
-                            &er,
-                            &keeper_key,
-                            &found,
-                            &mut scheduled,
-                        )
-                        .await
+                        if let Err(error) =
+                            keeper_pass(&shared, &program, &l1_sender, &er, &keeper_key, &found)
+                                .await
                         {
                             shared.note(format!("keeper: {error:#}"));
                         }
@@ -920,7 +1004,7 @@ pub async fn run() -> Result<()> {
     tokio::spawn(hedger);
 
     let bind = std::env::var("HTTP_BIND").unwrap_or_else(|_| "127.0.0.1:8787".into());
-    let landed: Vec<_> = reporters.iter().map(|(_, status)| status.clone()).collect();
+    let landed = shared.clone();
     let for_status = shared.clone();
     let router = status::router(
         move || {
@@ -940,7 +1024,10 @@ pub async fn run() -> Result<()> {
                     })
                 })
                 .collect();
-            let reporters: Vec<Value> = reporters
+            let reporters: Vec<Value> = for_status
+                .reporters
+                .lock()
+                .expect("reporters lock")
                 .iter()
                 .map(|(symbol, status)| json!({ "asset": symbol, "status": *status.lock().expect("status lock") }))
                 .collect();
@@ -962,8 +1049,11 @@ pub async fn run() -> Result<()> {
         // fresh.
         move || {
             landed
+                .reporters
+                .lock()
+                .expect("reporters lock")
                 .iter()
-                .filter_map(|status| status.lock().expect("status lock").last_landed_at)
+                .filter_map(|(_, status)| status.lock().expect("status lock").last_landed_at)
                 .max()
         },
         max_silence_s,

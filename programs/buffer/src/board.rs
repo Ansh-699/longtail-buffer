@@ -10,7 +10,7 @@
 use pinocchio::{cpi::Signer, error::ProgramError, AccountView, Address, ProgramResult};
 use rollup_kit::{
     account::{bytes_mut, create_pda, init_header, now, Layout},
-    magicblock,
+    magicblock::{self, read_nonce},
     reference::Caps,
     seeds, Error as KitError, Reader,
 };
@@ -33,34 +33,57 @@ fn reporter_config<'a>(
 }
 
 /// 6 `InitBoard` (rollup; keeper): `[keeper (s,w), config, checkpoint (w),
-/// board (w), system_program, magic_vault (w), magic_program]`. Does
-/// nothing when the board exists, so the keeper can send it at every start
-/// (a rollup restart may have dropped the board).
+/// board (w), system_program, magic_vault (w), magic_program]`, then, once
+/// the checkpoint account names a board, that board; data `nonce [8]`
+/// (random, not all zeros).
+///
+/// Makes the board at `["board", nonce]` and has the checkpoint account
+/// keep the nonce, so the board's address cannot be known before this
+/// transaction runs: at a fixed address anyone could block it for good by
+/// funding it on Solana first. An address that holds lamports is refused
+/// (`AddressTaken`): send again with a fresh nonce. Does nothing while the
+/// board the checkpoint names exists, so the keeper can send it at every
+/// start; a board gone with a rollup restart is made again at the new
+/// nonce (the old one is public).
 ///
 /// In rollup mode the board is a MagicBlock ephemeral account sponsored by
 /// the checkpoint account. In local mode it is an ordinary program account
 /// paid by the keeper.
-pub fn init_board(program_id: &Address, accounts: &[AccountView]) -> ProgramResult {
-    let [keeper, config, checkpoint, board, _system, magic_vault, magic_program, ..] = accounts
+pub fn init_board(
+    program_id: &Address,
+    accounts: &[AccountView],
+    data: &mut Reader,
+) -> ProgramResult {
+    let [keeper, config, checkpoint, board, _system, magic_vault, magic_program, rest @ ..] =
+        accounts
     else {
         return Err(ProgramError::NotEnoughAccountKeys);
     };
+    let nonce = read_nonce(data)?;
     let state = load_config(config, program_id)?;
     if !keeper.is_signer() || !state.is_keeper(keeper.address()) {
         return Err(Error::Unauthorized.into());
     }
-    let (address, bump) = Address::find_program_address(&[BOARD_SEED], program_id);
+    let ckpt = load_checkpoint_mut(checkpoint, program_id)?;
+    if ckpt.board_nonce != [0; 8] {
+        let current = rest.first().ok_or(ProgramError::NotEnoughAccountKeys)?;
+        let (address, _) =
+            Address::find_program_address(&[BOARD_SEED, &ckpt.board_nonce], program_id);
+        if *current.address() != address {
+            return Err(KitError::InvalidAccount.into());
+        }
+        if current.owned_by(program_id) {
+            return load_board(current, &ckpt.board_nonce, program_id).map(|_| ());
+        }
+    }
+    let (address, bump) = Address::find_program_address(&[BOARD_SEED, &nonce], program_id);
     if *board.address() != address {
         return Err(KitError::InvalidAccount.into());
     }
-    if board.owned_by(program_id) {
-        return load_board(board, program_id).map(|_| ());
-    }
     let b = [bump];
-    let board_seeds = seeds!(BOARD_SEED, &b);
+    let board_seeds = seeds!(BOARD_SEED, &nonce, &b);
     let board_signer = Signer::from(&board_seeds);
     if state.rollup() {
-        let ckpt = load_checkpoint_mut(checkpoint, program_id)?;
         let cb = [ckpt.bump];
         let sponsor = seeds!(CHECKPOINT_SEED, &cb);
         magicblock::create_ephemeral(
@@ -75,12 +98,13 @@ pub fn init_board(program_id: &Address, accounts: &[AccountView]) -> ProgramResu
         create_pda(keeper, board, Board::LEN, program_id, &[board_signer])?;
     }
     init_header::<Board>(bytes_mut(board), bump)?;
+    ckpt.board_nonce = nonce;
     Ok(())
 }
 
-/// 8 `PostPrice` (rollup; reporter): `[reporter (s), config, board (w)]`,
-/// data `asset u8, price i64, confidence u64, publish_time i64, vol_bps
-/// u32, fwd_bps i32`. The price passes rollup-kit's `check_post`: positive,
+/// 8 `PostPrice` (rollup; reporter): `[reporter (s), config, checkpoint,
+/// board (w)]`, data `asset u8, price i64, confidence u64, publish_time
+/// i64, vol_bps u32, fwd_bps i32`. The price passes rollup-kit's `check_post`: positive,
 /// confidence at most 1%, newer than the last post, at most 2 s ahead of
 /// the clock, and moved at most 0.5% plus 0.1% a second (10% at most).
 pub fn post_price(
@@ -88,7 +112,7 @@ pub fn post_price(
     accounts: &[AccountView],
     data: &mut Reader,
 ) -> ProgramResult {
-    let [reporter, config, board, ..] = accounts else {
+    let [reporter, config, checkpoint, board, ..] = accounts else {
         return Err(ProgramError::NotEnoughAccountKeys);
     };
     let asset = data.u8()? as usize;
@@ -104,7 +128,8 @@ pub fn post_price(
     if state.assets[asset].enabled == 0 {
         return Err(Error::AssetDisabled.into());
     }
-    let entry = &mut load_board_mut(board, program_id)?.assets[asset];
+    let nonce = board_nonce(checkpoint, program_id)?;
+    let entry = &mut load_board_mut(board, &nonce, program_id)?.assets[asset];
     entry
         .slot
         .post(price, confidence, publish_time, now()?, &Caps::DEFAULT)?;
@@ -113,16 +138,16 @@ pub fn post_price(
     Ok(())
 }
 
-/// 9 `PostQuotes` (rollup; reporter): `[reporter (s), config, series, board
-/// (w)]`, data `count u8` (1 to 32), then per quote `slot u8, cap_bps u16 x
-/// 3` (one per buffer tier; 0 = not on offer). Each series must be open and
-/// each cap at most the series' limit.
+/// 9 `PostQuotes` (rollup; reporter): `[reporter (s), config, series,
+/// checkpoint, board (w)]`, data `count u8` (1 to 32), then per quote `slot
+/// u8, cap_bps u16 x 3` (one per buffer tier; 0 = not on offer). Each
+/// series must be open and each cap at most the series' limit.
 pub fn post_quotes(
     program_id: &Address,
     accounts: &[AccountView],
     data: &mut Reader,
 ) -> ProgramResult {
-    let [reporter, config, series, board, ..] = accounts else {
+    let [reporter, config, series, checkpoint, board, ..] = accounts else {
         return Err(ProgramError::NotEnoughAccountKeys);
     };
     reporter_config(reporter, config, program_id)?;
@@ -132,7 +157,7 @@ pub fn post_quotes(
     }
     let table =
         rollup_kit::account::load::<SeriesTable, 1>(series, &[SERIES_SEED], program_id, false)?;
-    let board = load_board_mut(board, program_id)?;
+    let board = load_board_mut(board, &board_nonce(checkpoint, program_id)?, program_id)?;
     let now = now()?;
     for _ in 0..count {
         let slot = data.u8()? as usize;
@@ -152,15 +177,15 @@ pub fn post_quotes(
 }
 
 /// 17 `PostPoolMark` (rollup; reporter): `[reporter (s), config, pool,
-/// board (w)]`, data `mark u64`: what open positions are worth now. It must
-/// lie between the least the pool can owe them (`min_liability`) and the
-/// most (`locked + escrow`).
+/// checkpoint, board (w)]`, data `mark u64`: what open positions are worth
+/// now. It must lie between the least the pool can owe them
+/// (`min_liability`) and the most (`locked + escrow`).
 pub fn post_pool_mark(
     program_id: &Address,
     accounts: &[AccountView],
     data: &mut Reader,
 ) -> ProgramResult {
-    let [reporter, config, pool, board, ..] = accounts else {
+    let [reporter, config, pool, checkpoint, board, ..] = accounts else {
         return Err(ProgramError::NotEnoughAccountKeys);
     };
     let mark = data.u64()?;
@@ -173,7 +198,7 @@ pub fn post_pool_mark(
     if mark < pool.min_liability || mark > most {
         return Err(Error::MarkOutOfBounds.into());
     }
-    let board = load_board_mut(board, program_id)?;
+    let board = load_board_mut(board, &board_nonce(checkpoint, program_id)?, program_id)?;
     board.liability_mark = mark;
     board.mark_time = now()?;
     Ok(())

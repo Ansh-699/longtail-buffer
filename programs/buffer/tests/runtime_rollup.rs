@@ -352,18 +352,9 @@ fn the_board_is_an_ephemeral_account_sponsored_by_the_checkpoint() {
     // Some other account as the vault, or no Magic program to call.
     let keeper = world.keeper.insecure_clone();
     let create = |world: &mut World, vault: AccountMeta, magic: AccountMeta| {
-        let accounts = vec![
-            ws(keeper.pubkey()),
-            r(config()),
-            w(checkpoint()),
-            w(board()),
-            r(SYSTEM),
-            vault,
-            magic,
-        ];
-        world
-            .env
-            .send(world.env.ix(vec![INIT_BOARD], accounts), &[&keeper])
+        let mut ix = world.init_board_ix(&keeper.pubkey(), &BOARD_NONCE);
+        (ix.accounts[5], ix.accounts[6]) = (vault, magic);
+        world.env.send(ix, &[&keeper])
     };
     assert_err(
         create(&mut world, w(pool()), r(MAGIC_PROGRAM)),
@@ -406,11 +397,33 @@ fn the_board_is_an_ephemeral_account_sponsored_by_the_checkpoint() {
         "the keeper pays the fee and no rent"
     );
 
-    // Sent again, as the keeper does at every start: no second account.
+    assert_eq!(world.stored_board_nonce(), BOARD_NONCE);
+
+    // Sent again, as the keeper does at every start, at any nonce: no
+    // second account while the board exists.
     let meta = world.init_board().unwrap();
     assert!(magic_calls(&meta).is_empty());
+    let meta = world.init_board_at(&keeper, b"board-02").unwrap();
+    assert!(magic_calls(&meta).is_empty());
+    assert_eq!(world.stored_board_nonce(), BOARD_NONCE);
 
     // The reference works as in local mode.
+    world.post_price(SOL, PX);
+    assert_eq!(world.board_state().assets[SOL as usize].slot.value, PX);
+
+    // A rollup restart that drops the board: the checkpoint account still
+    // names it, and the keeper makes another at a fresh nonce (the old one
+    // is public now).
+    world
+        .env
+        .svm
+        .set_account(board(), Default::default())
+        .unwrap();
+    assert_err(world.post_now(SOL, PX), KitError::InvalidAccount);
+    let meta = world.init_board_at(&keeper, b"board-02").unwrap();
+    assert_eq!(magic_calls(&meta).len(), 1);
+    assert_eq!(world.stored_board_nonce(), *b"board-02");
+    assert_eq!(world.board(), board_at(b"board-02"));
     world.post_price(SOL, PX);
     assert_eq!(world.board_state().assets[SOL as usize].slot.value, PX);
 }
@@ -418,10 +431,13 @@ fn the_board_is_an_ephemeral_account_sponsored_by_the_checkpoint() {
 /// Anyone can fund an address the rollup has not created an account at yet
 /// (about 0.001 SOL sent on Solana): the rollup then shows a system account
 /// there and the Magic program refuses to create over it (rollup-kit's
-/// Spike 4; the kit now refuses first, with `AddressTaken`). The board's
-/// address is fixed, so it is blocked for good.
+/// Spike 4; the kit refuses first, with `AddressTaken`). At the board's old
+/// fixed address, `["board"]`, that blocked it for good (0f67dad). Now the
+/// keeper picks a nonce for each try: a stranger who funded one address
+/// costs it a retry, and funding the address once the board exists
+/// changes nothing.
 #[test]
-fn a_stranger_funding_the_boards_address_blocks_it_for_good() {
+fn a_board_address_someone_funded_is_left_for_a_fresh_nonce() {
     let Some(mut world) = world(Dlp::Mock) else {
         return;
     };
@@ -430,16 +446,27 @@ fn a_stranger_funding_the_boards_address_blocks_it_for_good() {
     world.set_asset(SOL, 1, 5_000, POOL).unwrap();
     world.init_singletons().unwrap();
     world.env.enter_rollup(&[checkpoint(), pool(), series()]);
-    world.env.squat(board());
-    for _ in 0..3 {
-        assert_err(world.init_board(), KitError::AddressTaken);
-    }
+    // The old fixed address, and the address of the nonce about to be sent.
+    world.env.squat(pda(&[BOARD_SEED]));
+    world.env.squat(board_at(b"taken-01"));
+    let keeper = world.keeper.insecure_clone();
+    assert_err(
+        world.init_board_at(&keeper, b"taken-01"),
+        KitError::AddressTaken,
+    );
+    assert_eq!(world.stored_board_nonce(), [0; 8], "nothing was made");
+    let meta = world.init_board_at(&keeper, &BOARD_NONCE).unwrap();
+    assert_eq!(magic_calls(&meta).len(), 1);
+    assert_eq!(world.stored_board_nonce(), BOARD_NONCE);
+    world.post_price(SOL, PX);
+    assert_eq!(world.board_state().assets[SOL as usize].slot.value, PX);
 }
 
-/// The same for the sample crank: its seed is the slot and the listing,
-/// both public before the window opens.
+/// The same for the sample crank: its old seed was the slot and the
+/// listing, both public before the window opened (0f67dad). Now the seed
+/// ends with the keeper's nonce, and the series keeps it.
 #[test]
-fn a_stranger_funding_the_cranks_address_blocks_it_for_good() {
+fn a_crank_address_someone_funded_is_left_for_a_fresh_nonce() {
     let Some((mut world, _lp, _alice)) = in_rollup(Dlp::Mock) else {
         return;
     };
@@ -447,10 +474,19 @@ fn a_stranger_funding_the_cranks_address_blocks_it_for_good() {
     world
         .env
         .set_time(listed.expiry - FIXING_WINDOW - SCHEDULE_LEAD);
-    world.env.squat(sample_crank(0, listed.id));
-    for _ in 0..3 {
-        assert_err(world.schedule_sample(0), KitError::AddressTaken);
-    }
+    let old = crank::crank_address(&checkpoint(), &crank_seed(0, listed.id));
+    let taken = sample_crank(0, listed.id, b"taken-01");
+    world.env.squat(old);
+    world.env.squat(taken);
+    let keeper = world.keeper.insecure_clone();
+    assert_err(
+        world.schedule_sample_as(&keeper, 0, b"taken-01", taken),
+        KitError::AddressTaken,
+    );
+    assert_eq!(world.series_at(0).crank_nonce, [0; 8], "nothing was made");
+    let meta = world.schedule_sample(0).unwrap();
+    assert_eq!(recorded_calls(&meta, &HYDRA).len(), 1);
+    assert_eq!(world.series_at(0).crank_nonce, CRANK_NONCE);
 }
 
 // ---- withdrawals
@@ -809,13 +845,19 @@ fn the_sample_crank_is_a_bounded_hydra_crank_sponsored_by_the_checkpoint() {
         .env
         .set_time(listed.expiry - FIXING_WINDOW - SCHEDULE_LEAD);
     let keeper = world.keeper.insecure_clone();
-    let crank_address = sample_crank(0, listed.id);
+    let crank_address = sample_crank(0, listed.id, &CRANK_NONCE);
 
-    // The crank of another slot or another listing, or stand-ins for the
-    // vault, the Magic program and Hydra.
-    for wrong in [sample_crank(1, listed.id), sample_crank(0, listed.id + 1)] {
+    // The crank of another slot, another listing or another nonce, at the
+    // old seed without a nonce, or stand-ins for the vault, the Magic
+    // program and Hydra.
+    for wrong in [
+        sample_crank(1, listed.id, &CRANK_NONCE),
+        sample_crank(0, listed.id + 1, &CRANK_NONCE),
+        sample_crank(0, listed.id, b"crank-02"),
+        crank::crank_address(&checkpoint(), &crank_seed(0, listed.id)),
+    ] {
         assert_err(
-            world.schedule_sample_as(&keeper, 0, wrong),
+            world.schedule_sample_as(&keeper, 0, &CRANK_NONCE, wrong),
             KitError::MagicBlockInvalidAccount,
         );
     }
@@ -824,7 +866,7 @@ fn the_sample_crank_is_a_bounded_hydra_crank_sponsored_by_the_checkpoint() {
             rs(keeper.pubkey()),
             r(config()),
             w(checkpoint()),
-            r(series()),
+            w(series()),
             r(board()),
             w(crank_address),
             w(vault),
@@ -837,12 +879,15 @@ fn the_sample_crank_is_a_bounded_hydra_crank_sponsored_by_the_checkpoint() {
         accounts(MAGIC_VAULT, SYSTEM, HYDRA),
         accounts(MAGIC_VAULT, MAGIC_PROGRAM, MAGIC_PROGRAM),
     ] {
-        let ix = world.env.ix(vec![SCHEDULE_SAMPLE, 0], wrong);
+        let mut data = vec![SCHEDULE_SAMPLE, 0];
+        data.extend_from_slice(&CRANK_NONCE);
+        let ix = world.env.ix(data, wrong);
         assert_err(
             world.env.send(ix, &[&keeper]),
             KitError::MagicBlockInvalidAccount,
         );
     }
+    assert_eq!(world.series_at(0).crank_nonce, [0; 8]);
 
     let meta = world
         .schedule_sample(0)
@@ -858,7 +903,7 @@ fn the_sample_crank_is_a_bounded_hydra_crank_sponsored_by_the_checkpoint() {
     // a rollup at slot millions use up every run before the window opens.
     let slot = world.env.svm.get_sysvar::<Clock>().slot;
     let mut expected = vec![0u8];
-    expected.extend_from_slice(&crank_seed(0, listed.id));
+    expected.extend_from_slice(&crank::nonce_seed(crank_seed(0, listed.id), &CRANK_NONCE));
     expected.extend_from_slice(checkpoint().as_ref());
     for value in [
         slot + SAMPLE_INTERVAL_SLOTS,
@@ -869,11 +914,12 @@ fn the_sample_crank_is_a_bounded_hydra_crank_sponsored_by_the_checkpoint() {
         expected.extend_from_slice(&value.to_le_bytes());
     }
     expected.extend_from_slice(&0u32.to_le_bytes());
-    expected.push(2);
+    expected.push(3);
     expected.extend_from_slice(&3u16.to_le_bytes());
     expected.extend_from_slice(ID.as_ref());
-    for account in [series(), board()] {
-        expected.push(2);
+    // Flag 2 = writable, 0 = read-only.
+    for (account, flag) in [(series(), 2), (checkpoint(), 0), (board(), 2)] {
+        expected.push(flag);
         expected.extend_from_slice(account.as_ref());
     }
     // `Sample` in its quiet form: Hydra parks a crank after 10 failed runs
@@ -883,7 +929,7 @@ fn the_sample_crank_is_a_bounded_hydra_crank_sponsored_by_the_checkpoint() {
     // What it schedules is an instruction anyone may send: no signer.
     let sample = world.sample_ix(0);
     assert_eq!(sample.data, [SAMPLE, 0]);
-    assert_eq!(sample.accounts, [w(series()), w(board())]);
+    assert_eq!(sample.accounts, [w(series()), r(checkpoint()), w(board())]);
     // The checkpoint account sponsors and signs; the crank, the vault and
     // the Magic program follow.
     assert_eq!(

@@ -231,6 +231,7 @@ fn series_json(s: &Series) -> String {
         ("openNotional", q(s.open_notional)),
         ("maxNotional", q(s.max_notional)),
         ("positions", s.positions.to_string()),
+        ("crankNonce", q(hex(&s.crank_nonce))),
     ])
 }
 
@@ -353,7 +354,10 @@ fn build() -> String {
         &world,
         "initBoard",
         INIT_BOARD,
-        &[("keeper", q(keeper.pubkey()))],
+        &[
+            ("keeper", q(keeper.pubkey())),
+            ("nonce", q(hex(&BOARD_NONCE))),
+        ],
     );
 
     // ---- accounts and deposits
@@ -571,6 +575,7 @@ fn build() -> String {
             ("keeper", q(keeper.pubkey())),
             ("slot", "0".into()),
             ("seriesId", id.to_string()),
+            ("nonce", q(hex(&CRANK_NONCE))),
         ],
     );
     world.fix(0);
@@ -659,6 +664,7 @@ fn build() -> String {
             ("usersWritten", q(c.users_written)),
             ("dirtyUsers", q(c.dirty_users)),
             ("dirtyRemaining", q(c.dirty_remaining)),
+            ("boardNonce", q(hex(&c.board_nonce))),
         ])
     }));
     world.request_withdrawal(&alice, 300 * USDC).unwrap();
@@ -744,6 +750,8 @@ fn build() -> String {
         ("FALLBACK_AFTER", FALLBACK_AFTER.to_string()),
         ("REDEEM_WINDOW", REDEEM_WINDOW.to_string()),
         ("SCHEDULE_LEAD", SCHEDULE_LEAD.to_string()),
+        ("SAMPLE_INTERVAL_SLOTS", SAMPLE_INTERVAL_SLOTS.to_string()),
+        ("SAMPLE_RUNS", SAMPLE_RUNS.to_string()),
         ("MAX_QUOTES_PER_POST", MAX_QUOTES_PER_POST.to_string()),
         ("MAX_FWD_BPS", MAX_FWD_BPS.to_string()),
         ("MIN_NOTIONAL", q(MIN_NOTIONAL)),
@@ -835,7 +843,8 @@ fn build() -> String {
             finished_at,
             users_written,
             dirty_users,
-            dirty_remaining
+            dirty_remaining,
+            board_nonce
         }),
         layout!(Pool {
             cash,
@@ -854,7 +863,8 @@ fn build() -> String {
             buy_until,
             open_notional,
             max_notional,
-            positions
+            positions,
+            crank_nonce
         }),
         layout!(SeriesTable { next_id, series }),
         layout!(AssetPrice {
@@ -885,13 +895,13 @@ fn build() -> String {
         ("checkpoint", checkpoint()),
         ("pool", pool()),
         ("series", series()),
-        ("board", board()),
+        ("board", world.board()),
         ("programData", world.env.program_data()),
         ("receipt", receipt(&a)),
         ("user", user(&a)),
         ("ticket", ticket(&a)),
         ("ata", world.ata(&a)),
-        ("sampleCrank", sample_crank(0, id)),
+        ("sampleCrank", sample_crank(0, id, &CRANK_NONCE)),
         ("feeVault", fee_vault_address(&VALIDATOR)),
         ("hydraProgram", HYDRA),
     ]
@@ -937,7 +947,7 @@ fn build() -> String {
         concat!(
             "{{\n",
             "  \"programId\": \"{program}\",\n",
-            "  \"inputs\": {{\"mint\": \"{mint}\", \"validator\": \"{validator}\", \"owner\": \"{owner}\", \"sampleSlot\": 0, \"sampleSeriesId\": {id}}},\n",
+            "  \"inputs\": {{\"mint\": \"{mint}\", \"validator\": \"{validator}\", \"owner\": \"{owner}\", \"boardNonce\": \"{board_nonce}\", \"sampleSlot\": 0, \"sampleSeriesId\": {id}, \"crankNonce\": \"{crank_nonce}\"}},\n",
             "  \"errors\": {{\n{errors}\n  }},\n",
             "  \"opcodes\": {{\n{opcodes}\n  }},\n",
             "  \"constants\": {{\n{constants}\n  }},\n",
@@ -952,7 +962,9 @@ fn build() -> String {
         mint = MINT,
         validator = Address::new_from_array(VALIDATOR),
         owner = a,
+        board_nonce = hex(&BOARD_NONCE),
         id = id,
+        crank_nonce = hex(&CRANK_NONCE),
         errors = errors.join(",\n"),
         opcodes = opcodes.join(",\n"),
         constants = constants.join(",\n"),

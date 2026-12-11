@@ -70,7 +70,7 @@ pub fn buy(program_id: &Address, accounts: &[AccountView], data: &mut Reader) ->
     )?;
     let pool = load_pool(pool, program_id)?;
     let table = load_series(series, program_id)?;
-    let board = load_board(board, program_id)?;
+    let board = load_board(board, &ckpt.board_nonce, program_id)?;
     let listed = table
         .series
         .get_mut(slot as usize)
@@ -300,7 +300,7 @@ pub fn fill_exit(
     let account = custody::load_user(program_id, &owner, user, receipt, ticket)?;
     let pool = load_pool(pool, program_id)?;
     let table = load_series(series, program_id)?;
-    let board = load_board(board, program_id)?;
+    let board = load_board(board, &ckpt.board_nonce, program_id)?;
     let position = *account
         .positions
         .get(index)
@@ -357,7 +357,8 @@ pub fn settle_position(
     let payout = match listed.state {
         SERIES_FALLBACK => position.notional,
         SERIES_SETTLED => {
-            let quote = &load_board(board, program_id)?.quotes[position.slot as usize];
+            let quote =
+                &load_board(board, &ckpt.board_nonce, program_id)?.quotes[position.slot as usize];
             // A board recreated after a rollup restart has no fixing, and
             // one out of step with the table has another listing's: the
             // series must be sampled and finalised again first.

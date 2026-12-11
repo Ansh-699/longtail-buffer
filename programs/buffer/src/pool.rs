@@ -13,6 +13,7 @@
 use pinocchio::{error::ProgramError, AccountView, Address, ProgramResult};
 use rollup_kit::{
     account::{bytes, cast, load_mut, now},
+    magicblock::Nonce,
     Error as KitError, Reader,
 };
 
@@ -35,6 +36,7 @@ pub const DEAD_SHARES: u64 = 1_000_000;
 pub fn liability(
     pool: &Pool,
     board: &AccountView,
+    board_nonce: &Nonce,
     program_id: &Address,
     now: i64,
 ) -> Result<u64, ProgramError> {
@@ -45,7 +47,7 @@ pub fn liability(
     if most == 0 {
         return Ok(0);
     }
-    let board = load_board(board, program_id)?;
+    let board = load_board(board, board_nonce, program_id)?;
     if now.saturating_sub(board.mark_time) > MAX_MARK_AGE {
         return Err(Error::MarkStale.into());
     }
@@ -121,7 +123,10 @@ pub fn lp_deposit(
     if amount == 0 {
         return Err(Error::InvalidInstruction.into());
     }
-    let value = nav(pool, liability(pool, board, program_id, now()?)?)?;
+    let value = nav(
+        pool,
+        liability(pool, board, &ckpt.board_nonce, program_id, now()?)?,
+    )?;
     let (minted, issued) = shares_for(amount, value, pool.shares)?;
     custody::spend(account, amount)?;
     add_cash(&mut pool.cash, i128::from(amount))?;
@@ -203,7 +208,10 @@ pub fn lp_redeem(program_id: &Address, accounts: &[AccountView]) -> ProgramResul
     }
     let value = value_of(
         shares,
-        nav(pool, liability(pool, board, program_id, now)?)?,
+        nav(
+            pool,
+            liability(pool, board, &ckpt.board_nonce, program_id, now)?,
+        )?,
         pool.shares,
     )?;
     if i128::from(value) > i128::from(pool.cash) {

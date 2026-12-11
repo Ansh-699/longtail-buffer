@@ -12,9 +12,9 @@ use rollup_kit::{
 use crate::{error::Error, state::*};
 
 const TOKEN_ACCOUNT_LEN: usize = 165;
-/// Bytes of one sample crank: Hydra's header plus one instruction over two
-/// accounts with two bytes of data, rounded up.
-pub const CRANK_SPACE: usize = 256;
+/// Bytes of one sample crank: Hydra's 120-byte header plus one instruction
+/// over three accounts with three bytes of data (258 on the local rollup).
+pub const CRANK_SPACE: usize = 258;
 /// Lamports the checkpoint takes into the rollup: rent of the board and of
 /// 64 sample cranks. The keeper tops it up after that.
 pub const SPONSOR_LAMPORTS: u64 =

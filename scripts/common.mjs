@@ -2,9 +2,10 @@
 // --send: it prints the instructions it would send and reads no key file.
 // With --send it signs with the keypair files the user names.
 import { address, generateKeyPairSigner } from "@solana/kit";
-import { loadSigner, options } from "rollup-kit-web/scripts";
+import { withFreshNonce } from "rollup-kit-web";
+import { accountBytes, loadSigner, options, send } from "rollup-kit-web/scripts";
 
-import { BufferProgram } from "../clients/buffer/src/index.ts";
+import { BufferProgram, decodeCheckpoint, decodeSeriesTable } from "../clients/buffer/src/index.ts";
 
 export const USDC = 1_000_000n;
 export const ZERO = address("11111111111111111111111111111111");
@@ -30,4 +31,43 @@ export async function signer(o, name, fallback) {
   const path = o.get(name) ?? fallback;
   if (!path) throw new Error(`--send needs --${name} <keypair file>`);
   return loadSigner(path);
+}
+
+const set = (nonce) => (nonce?.some((byte) => byte !== 0) ? nonce : null);
+
+/** The board nonce the checkpoint account keeps in the rollup; null while there is none. */
+export async function storedBoardNonce(er, program) {
+  const account = await accountBytes(er, program.pdas.checkpoint);
+  return account ? set(decodeCheckpoint(account.data).boardNonce) : null;
+}
+
+/** The nonce series `slot` keeps for its crank; null while it has none. */
+export async function storedCrankNonce(er, program, slot) {
+  const account = await accountBytes(er, program.pdas.series);
+  return account ? set(decodeSeriesTable(account.data).series[slot].crankNonce) : null;
+}
+
+/**
+ * `make(nonce)` returns the instructions that create an account at `nonce`;
+ * they are sent at a fresh nonce, and again at another while the address is
+ * taken (someone funded it on Solana first: `AddressTaken`). Returns the
+ * nonce of the last try.
+ */
+export async function atFreshNonce(o, rpc, label, make, signer) {
+  let tried;
+  await withFreshNonce(async (nonce) => {
+    tried = nonce;
+    return send(o, rpc, label, await make(nonce), signer, [], undefined, rpc);
+  });
+  return tried;
+}
+
+/**
+ * `InitBoard` at a fresh nonce, then every builder names the board the
+ * checkpoint account keeps (the nonce tried, in a dry run).
+ */
+export async function initBoard(o, er, program, keeper) {
+  const current = o.send ? await storedBoardNonce(er, program) : null;
+  const tried = await atFreshNonce(o, er, "InitBoard (rollup)", async (nonce) => [await program.initBoard({ keeper: keeper.address, nonce, current })], keeper);
+  return program.useBoard((o.send && (await storedBoardNonce(er, program))) || tried);
 }

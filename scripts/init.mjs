@@ -15,7 +15,7 @@ import { topUp } from "rollup-kit-web";
 import { banner, rpcFor, send } from "rollup-kit-web/scripts";
 
 import { CONSTANTS } from "../clients/buffer/src/index.ts";
-import { setup, signer, USDC, ZERO } from "./common.mjs";
+import { initBoard, setup, signer, USDC, ZERO } from "./common.mjs";
 
 const { o, program } = await setup({ reporter: undefined, guardian: undefined, treasury: undefined, "protocol-fee-bps": "10", "exit-spread-bps": "50", "util-max-bps": "8000", "withdraw-fee": "0", "redeem-delay-s": "86400", "payer-float": "250000000" });
 banner(o, `Initialise Buffer ${program.program}`);
@@ -58,5 +58,6 @@ await send(o, l1, "InitSingletons", [await program.initSingletons({ admin: admin
 if (program.rollup) {
   await send(o, l1, "TopUp the fee payer (checkpoint account)", [await topUp(admin.address, program.pdas.checkpoint, BigInt(o["payer-float"]))], admin);
 }
-// In the rollup, once the delegation has been picked up.
-await send(o, er, "InitBoard (rollup)", [program.initBoard({ keeper: keeper.address })], keeper);
+// In the rollup, once the delegation has been picked up: the board at a
+// fresh nonce, which the checkpoint account keeps.
+await initBoard(o, er, program, keeper);

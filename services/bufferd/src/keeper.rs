@@ -191,15 +191,10 @@ fn fixed(board: &Board, slot: usize, series: &Series) -> bool {
         && quote_of(board, slot, series).is_some_and(|quote| quote.settle_price != 0)
 }
 
-/// Cranks to schedule, samples to take and series to finalise.
-/// `scheduled(slot, id)` says whether this process already created the
-/// crank of a listing.
-pub fn fixings(
-    now: i64,
-    table: &SeriesTable,
-    board: &Board,
-    scheduled: impl Fn(u8, u32) -> bool,
-) -> Vec<Action> {
+/// Cranks to schedule, samples to take and series to finalise. A listing
+/// whose series keeps a crank nonce has its crank: one a listing, and the
+/// table says so whoever made it.
+pub fn fixings(now: i64, table: &SeriesTable, board: &Board) -> Vec<Action> {
     let mut actions = vec![];
     for (slot, series) in table.series.iter().enumerate() {
         // Open, sampling, or settled by a table whose board lost the fixing
@@ -216,7 +211,7 @@ pub fn fixings(
         if series.state != SERIES_SETTLED
             && now >= window - SCHEDULE_LEAD
             && now < series.expiry
-            && !scheduled(slot, series.id)
+            && series.crank_nonce == [0; 8]
         {
             actions.push(Action::ScheduleSample {
                 slot,
@@ -411,7 +406,8 @@ mod tests {
             max_notional: 1_000 * USDC,
             positions: 0,
             _pad: [0; 4],
-            _reserved: [0; 16],
+            crank_nonce: [0; 8],
+            _reserved: [0; 8],
         }
     }
 
@@ -662,21 +658,22 @@ mod tests {
         let expiry = HOUR;
         let window = expiry - FIXING_WINDOW;
         let table = one_series(SERIES_OPEN, expiry);
-        let never = |_: u8, _: u32| false;
         let early = window - SCHEDULE_LEAD - 1;
-        assert_eq!(fixings(early, &table, &board(early, 0, 0), never), vec![]);
+        assert_eq!(fixings(early, &table, &board(early, 0, 0)), vec![]);
         let at = window - SCHEDULE_LEAD;
         assert_eq!(
-            fixings(at, &table, &board(at, 0, 0), never),
+            fixings(at, &table, &board(at, 0, 0)),
             vec![Action::ScheduleSample {
                 slot: 0,
                 series_id: 1
             }]
         );
-        // Already created by this process: not again.
-        assert_eq!(fixings(at, &table, &board(at, 0, 0), |_, _| true), vec![]);
+        // The series keeps its crank's nonce: not again, whoever made it.
+        let mut cranked = table;
+        cranked.series[0].crank_nonce = [7; 8];
+        assert_eq!(fixings(at, &cranked, &board(at, 0, 0)), vec![]);
         // From expiry on there is nothing left to schedule.
-        let actions = fixings(expiry, &table, &board(expiry, 0, 0), never);
+        let actions = fixings(expiry, &table, &board(expiry, 0, 0));
         assert!(!actions
             .iter()
             .any(|a| matches!(a, Action::ScheduleSample { .. })));
@@ -686,60 +683,61 @@ mod tests {
     fn the_keeper_samples_when_the_crank_does_not() {
         let expiry = HOUR;
         let window = expiry - FIXING_WINDOW;
-        let table = one_series(SERIES_SAMPLING, expiry);
-        let done = |_: u8, _: u32| true;
+        // The crank exists: the keeper samples only when it does not.
+        let mut table = one_series(SERIES_SAMPLING, expiry);
+        table.series[0].crank_nonce = [7; 8];
         let sample = vec![Action::Sample { slot: 0 }];
         // The window opens with no sample yet.
-        assert_eq!(fixings(window, &table, &board(window, 0, 0), done), sample);
+        assert_eq!(fixings(window, &table, &board(window, 0, 0)), sample);
         // The crank sampled ten seconds ago: leave it to the crank.
         let now = window + 100;
-        assert_eq!(fixings(now, &table, &board(now, 9, now - 10), done), vec![]);
+        assert_eq!(fixings(now, &table, &board(now, 9, now - 10)), vec![]);
         // Twenty seconds without one: the keeper steps in.
-        assert_eq!(fixings(now, &table, &board(now, 9, now - 20), done), sample);
+        assert_eq!(fixings(now, &table, &board(now, 9, now - 20)), sample);
         // Without a fresh price a sample would be refused: wait for the reporter.
         let stale = board(now - 11, 9, now - 20);
-        assert_eq!(fixings(now, &table, &stale, done), vec![]);
+        assert_eq!(fixings(now, &table, &stale), vec![]);
         // A board entry of another listing counts as no samples.
         let mut other = board(now, 50, now);
         other.quotes[0].series_id = 2;
-        assert_eq!(fixings(now, &table, &other, done), sample);
+        assert_eq!(fixings(now, &table, &other), sample);
         // Before the window: nothing.
         let before = window - 1;
-        assert_eq!(fixings(before, &table, &board(before, 0, 0), done), vec![]);
+        assert_eq!(fixings(before, &table, &board(before, 0, 0)), vec![]);
     }
 
     #[test]
     fn a_series_is_finalised_at_expiry_completed_late_or_left_to_fall_back() {
         let expiry = HOUR;
-        let done = |_: u8, _: u32| true;
-        let table = one_series(SERIES_SAMPLING, expiry);
+        let mut table = one_series(SERIES_SAMPLING, expiry);
+        table.series[0].crank_nonce = [7; 8];
         let finalize = vec![Action::Finalize { slot: 0 }];
         // Enough samples and a crank still sampling: finalise at expiry,
         // not a second before.
         let full = |now: i64| board(now, MIN_SAMPLES, now - 5);
-        assert_eq!(fixings(expiry - 1, &table, &full(expiry - 1), done), vec![]);
-        assert_eq!(fixings(expiry, &table, &full(expiry), done), finalize);
+        assert_eq!(fixings(expiry - 1, &table, &full(expiry - 1)), vec![]);
+        assert_eq!(fixings(expiry, &table, &full(expiry)), finalize);
         // Short at expiry: keep sampling, do not finalise.
         let now = expiry + 500;
         let short = board(now, MIN_SAMPLES - 1, now - 30);
         assert_eq!(
-            fixings(now, &table, &short, done),
+            fixings(now, &table, &short),
             vec![Action::Sample { slot: 0 }]
         );
         // Still short a day later with no price to sample: fall back.
         let later = expiry + FALLBACK_AFTER;
         let dead = board(later - 3_600, 40, expiry - 10);
-        assert_eq!(fixings(later - 1, &table, &dead, done), vec![]);
-        assert_eq!(fixings(later, &table, &dead, done), finalize);
+        assert_eq!(fixings(later - 1, &table, &dead), vec![]);
+        assert_eq!(fixings(later, &table, &dead), finalize);
         // Finished series need nothing.
         for state in [SERIES_FALLBACK, SERIES_FREE] {
             let table = one_series(state, expiry);
-            assert_eq!(fixings(later, &table, &full(later), done), vec![]);
+            assert_eq!(fixings(later, &table, &full(later)), vec![]);
         }
         let mut fixed_board = full(later);
         fixed_board.quotes[0].settle_price = 150_000_000;
         let settled = one_series(SERIES_SETTLED, expiry);
-        assert_eq!(fixings(later, &settled, &fixed_board, done), vec![]);
+        assert_eq!(fixings(later, &settled, &fixed_board), vec![]);
     }
 
     #[test]
@@ -747,18 +745,17 @@ mod tests {
         // The table says settled; the board was recreated empty.
         let expiry = HOUR;
         let settled = one_series(SERIES_SETTLED, expiry);
-        let done = |_: u8, _: u32| false;
         let now = expiry + 2 * DAY;
         let mut empty = board(now, 0, 0);
         empty.quotes[0] = Quote::EMPTY;
         assert_eq!(
-            fixings(now, &settled, &empty, done),
+            fixings(now, &settled, &empty),
             vec![Action::Sample { slot: 0 }]
         );
         // With its samples back it is finalised again.
         let refilled = board(now, MIN_SAMPLES, now - 10);
         assert_eq!(
-            fixings(now, &settled, &refilled, done),
+            fixings(now, &settled, &refilled),
             vec![Action::Finalize { slot: 0 }]
         );
     }

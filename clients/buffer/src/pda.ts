@@ -1,6 +1,6 @@
 /** The program's addresses. */
-import type { Address } from "@solana/kit";
-import { addressBytes, crankPda, pda, programDataPda } from "rollup-kit-web";
+import type { Address, ReadonlyUint8Array } from "@solana/kit";
+import { addressBytes, crankPda, crankSeed, pda, programDataPda } from "rollup-kit-web";
 
 export interface Singletons {
   config: Address;
@@ -9,17 +9,23 @@ export interface Singletons {
   checkpoint: Address;
   pool: Address;
   series: Address;
-  board: Address;
   /** The program's ProgramData account (upgradeable loader), which names the upgrade authority `InitConfig` requires. */
   programData: Address;
 }
 
 export async function singletons(program: Address): Promise<Singletons> {
-  const [config, vault, vaultAuthority, checkpoint, pool, series, board] = await Promise.all(
-    ["config", "vault", "vault-authority", "checkpoint", "pool", "series", "board"].map((seed) => pda(program, [seed])),
+  const [config, vault, vaultAuthority, checkpoint, pool, series] = await Promise.all(
+    ["config", "vault", "vault-authority", "checkpoint", "pool", "series"].map((seed) => pda(program, [seed])),
   );
-  return { config, vault, vaultAuthority, checkpoint, pool, series, board, programData: await programDataPda(program) };
+  return { config, vault, vaultAuthority, checkpoint, pool, series, programData: await programDataPda(program) };
 }
+
+/**
+ * The board: `["board", nonce]`, the nonce the checkpoint account keeps
+ * (`decodeCheckpoint(..).boardNonce`). It is not at a fixed address because
+ * anyone could block one for good by funding it on Solana first.
+ */
+export const boardPda = (program: Address, nonce: ReadonlyUint8Array) => pda(program, ["board", nonce]);
 
 export interface UserPdas {
   receipt: Address;
@@ -34,8 +40,8 @@ export async function userPdas(program: Address, owner: Address): Promise<UserPd
   return { receipt, user, ticket };
 }
 
-/** The seed of the crank that samples listing `seriesId` in `slot`: `"buffer-sample", slot, id (LE)`, zero padded. */
-export function crankSeed(slot: number, seriesId: number): Uint8Array {
+/** The seed of the crank that samples listing `seriesId` in `slot`: `"buffer-sample", slot, id (LE)`, zero padded; `ScheduleSample` puts its nonce in the last 8 bytes. */
+export function sampleSeed(slot: number, seriesId: number): Uint8Array {
   const seed = new Uint8Array(32);
   seed.set(new TextEncoder().encode("buffer-sample"));
   seed[13] = slot;
@@ -43,5 +49,6 @@ export function crankSeed(slot: number, seriesId: number): Uint8Array {
   return seed;
 }
 
-/** The Hydra crank `ScheduleSample` creates: `["crank", checkpoint, seed]` under Hydra. */
-export const sampleCrank = (checkpoint: Address, slot: number, seriesId: number) => crankPda(checkpoint, crankSeed(slot, seriesId));
+/** The Hydra crank `ScheduleSample` creates at `nonce` (the series keeps it: `crankNonce`): `["crank", checkpoint, seed]` under Hydra. */
+export const sampleCrank = (checkpoint: Address, slot: number, seriesId: number, nonce: ReadonlyUint8Array) =>
+  crankPda(checkpoint, crankSeed(sampleSeed(slot, seriesId), nonce));

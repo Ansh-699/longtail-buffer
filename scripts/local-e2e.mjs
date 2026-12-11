@@ -28,6 +28,16 @@
 // * `--fixing`: a second position through the whole fixing (about 33
 //   minutes): sampled by this script, or by the crank alone with `--crank`.
 //   Then Finalize, SettlePosition and the gain paid out on the mainnet layer.
+// * `--squat` (with `--crank`): a stranger sends lamports on the mainnet
+//   layer to the board's and the sample crank's old fixed addresses, and to
+//   the address of the first nonce the script tries for each, before they
+//   are made, and to their addresses once they exist. The first try is
+//   refused with AddressTaken, the next nonce makes each, and nothing after
+//   that is blocked.
+//
+// The board and the crank are made at a nonce the script picks at random
+// (rollup-kit's `withFreshNonce`); the checkpoint account keeps the board's
+// and the series the crank's, and every address is derived from them.
 //
 // No query filtering service (Buffer is not a private program) and no VRF
 // oracle. Manual paths where a crank or an action could be replaced by a
@@ -43,10 +53,24 @@
 // 14.4 GB free; the local validator's ledger grows about 150 MB a minute).
 import { writeFileSync } from "node:fs";
 import { generateKeyPairSigner, lamports } from "@solana/kit";
-import { actionEscrowPda, addressBytes, DELEGATION_PROGRAM_ID, HYDRA_EPHEMERAL_PROGRAM_ID, topUp, topUpRentPoolPda, transferInstruction } from "rollup-kit-web";
+import {
+  actionEscrowPda,
+  ADDRESS_TAKEN,
+  addressBytes,
+  crankPda,
+  DELEGATION_PROGRAM_ID,
+  HYDRA_EPHEMERAL_PROGRAM_ID,
+  newNonce,
+  pda,
+  topUp,
+  topUpRentPoolPda,
+  transferInstruction,
+  withFreshNonce,
+} from "rollup-kit-web";
 import { accountBytes, banner, CLUSTERS, createMint, customCode, loadSigner, mintTo, options, rpcFor, send } from "rollup-kit-web/scripts";
 
 import {
+  boardPda,
   BufferProgram,
   CONSTANTS,
   decodeBoard,
@@ -57,6 +81,7 @@ import {
   decodeTicket,
   decodeUser,
   sampleCrank,
+  sampleSeed,
   USDC,
 } from "../clients/buffer/src/index.ts";
 
@@ -65,8 +90,6 @@ const LOCAL_VALIDATOR = "mAGicPQYBMvcYveUZA5F5UNNwyHvfYh5xkLS2Fr1mev";
 const CAP_BELOW_MIN = 0x7012;
 /** rollup-kit's Unauthorized. */
 const UNAUTHORIZED = 0x6b04;
-/** `buffer::series::SAMPLE_INTERVAL_SLOTS`: 10 s of 50 ms rollup slots. */
-const SAMPLE_INTERVAL_SLOTS = 200;
 const SOL = 0;
 const SLOT = 0;
 const TIER = 1; // the 10% buffer
@@ -81,6 +104,8 @@ if (!isLocal(o.l1) || !isLocal(o.er)) throw new Error(`local-e2e runs only again
 o.validator = LOCAL_VALIDATOR;
 const fixing = o.has("fixing");
 const crank = o.has("crank");
+const squatting = o.has("squat");
+if (squatting && !crank) throw new Error("--squat goes with --crank: it funds the crank's addresses too");
 banner(o, "Buffer end to end, local rollup");
 if (o.send && !o.program) throw new Error("--program <the id buffer.so was built with> (or BUFFER_PROGRAM_ID)");
 if (o.send && !o.authority) throw new Error("--authority <keypair file>: the upgrade authority the program was loaded with (<id>=<so>@<file>)");
@@ -117,6 +142,9 @@ const refusal = (promise) =>
     () => null,
     (error) => customCode(error) ?? -1,
   );
+const hex = (bytes) => Buffer.from(bytes ?? []).toString("hex");
+/** What a stranger sends to an address on the mainnet layer: about the cost of blocking it. */
+const SQUAT = 1_000_000n;
 
 // ---- wallets: all fresh but the admin, the program's upgrade authority.
 // The admin is also the test USDC's mint authority.
@@ -128,6 +156,35 @@ if (o.send) {
     await until("an airdrop", async () => (await l1.getSignatureStatuses([signature]).send()).value[0]?.confirmationStatus);
   }
 }
+/** The stranger (`squatter`) sends `SQUAT` lamports to `target` on the mainnet layer; asking the rollup about it has the rollup load it. */
+async function squat(target, what) {
+  await send(o, l1, `L1 a stranger sends ${SQUAT} lamports to ${what}`, [transferInstruction(squatter.address, target, SQUAT)], squatter, [], () => {});
+  const seen = await accountBytes(er, target);
+  console.log(`      ${what}: the rollup shows ${seen ? `owner ${seen.owner}, ${seen.lamports} lamports, ${seen.data.length} bytes` : "nothing"}`);
+}
+/**
+ * Sends `make(nonce)` at a fresh nonce, and at another while the address is
+ * taken (rollup-kit's `withFreshNonce`); the first pick is `squatted` when
+ * given, an address the stranger funded. The nonce that made it, and the
+ * refusals on the way.
+ */
+async function createAtNonce(name, make, signer, squatted = null) {
+  const refusals = [];
+  let first = true;
+  const nonce = await withFreshNonce(async (fresh) => {
+    const pick = first && squatted ? squatted : fresh;
+    first = false;
+    try {
+      await step(`${name} at nonce ${hex(pick)}`, er, await make(pick), signer);
+      return pick;
+    } catch (error) {
+      refusals.push(error);
+      throw error;
+    }
+  });
+  return { nonce, refusals };
+}
+
 const mint = await createMint(o, l1, admin, 6);
 const program = await BufferProgram.at(o.program ?? "BufferProgram1111111111111111111111111111111", mint, LOCAL_VALIDATOR);
 const p = program.pdas;
@@ -214,15 +271,38 @@ if (o.send) {
   check("the vault holds both deposits", (await tokenBalance(p.vault)) === deposit + lpCash, `${await tokenBalance(p.vault)}`);
 }
 
-// ---- 4. The rollup: the ephemeral board, a price, pool capital, a series, a quote.
+// ---- 4. The rollup: the ephemeral board at a fresh nonce, a price, pool
+// capital, a series, a quote.
+let takenBoard = null;
+if (squatting && o.send) {
+  await squat(await pda(program.program, ["board"]), "the board's old fixed address");
+  takenBoard = newNonce();
+  await squat(await boardPda(program.program, takenBoard), `the board's address at nonce ${hex(takenBoard)}, the first the script tries`);
+}
 const payerBeforeBoard = o.send ? await lamportsOn(er, p.checkpoint) : 0n;
-await step("InitBoard (ephemeral)", er, [program.initBoard({ keeper: keeper.address })], keeper);
+const boards = await createAtNonce("InitBoard (ephemeral)", async (nonce) => [await program.initBoard({ keeper: keeper.address, nonce })], keeper, takenBoard);
+await program.useBoard(boards.nonce);
 if (o.send) {
   measured.boardRent = payerBeforeBoard - (await lamportsOn(er, p.checkpoint));
-  check("the board exists in the rollup", (await accountBytes(er, p.board))?.owner === program.program);
-  check("the board does not exist on L1", (await accountBytes(l1, p.board)) === null);
+  check("the board exists in the rollup", (await accountBytes(er, program.board))?.owner === program.program, `${program.board} at nonce ${hex(boards.nonce)}`);
+  check("the board does not exist on L1", (await accountBytes(l1, program.board)) === null);
+  const kept = (await read(er, p.checkpoint, decodeCheckpoint))?.boardNonce;
+  check("the checkpoint account keeps the board's nonce", hex(kept) === hex(boards.nonce));
+  if (squatting) {
+    const [first] = boards.refusals;
+    check(
+      "InitBoard at the address the stranger funded is refused with AddressTaken, and the next nonce makes the board",
+      boards.refusals.length === 1 && customCode(first) === ADDRESS_TAKEN && hex(boards.nonce) !== hex(takenBoard),
+      `code ${customCode(first)}`,
+    );
+    await squat(program.board, "the board's address, once it exists");
+  }
 }
 await step("PostPrice + LpDeposit 1000", er, [await priceNow(PRICE), await program.lpDeposit({ owner: lp.address, amount: 1_000n * USDC })], reporter, [lp]);
+if (o.send && squatting) {
+  const board = await accountBytes(er, program.board);
+  check("after the stranger funded its address the board is still the program's and took a price", board?.owner === program.program && decodeBoard(board.data).assets[SOL].price === PRICE);
+}
 // Long enough for steps 4 to 6; with --crank or --fixing the window opens
 // soon after, and the crank may be scheduled a minute before it does.
 const buyWindow = fixing ? 90n : crank ? 30n : 600n;
@@ -287,7 +367,7 @@ function keepPosting(price) {
     await loop;
   };
 }
-const fixN = async () => (await read(er, p.board, decodeBoard))?.quotes[SLOT].fixN ?? 0;
+const fixN = async () => (await read(er, program.board, decodeBoard))?.quotes[SLOT].fixN ?? 0;
 /** Hydra's crank header (hydra-api 0.2.2 `state::Crank`): authority, its next run, interval, runs left and done. */
 async function crankState(address) {
   const a = await accountBytes(er, address);
@@ -306,18 +386,39 @@ if (crank || fixing) {
   if (crank) {
     // Accepted from a minute before the window opens.
     if (o.send) await wait(Math.max(0, opens - CONSTANTS.SCHEDULE_LEAD - Number(now()) + 1) * 1000);
-    crankAddress = await sampleCrank(p.checkpoint, SLOT, seriesId);
+    let takenCrank = null;
+    if (squatting && o.send) {
+      await squat(await crankPda(p.checkpoint, sampleSeed(SLOT, seriesId)), "the sample crank's old fixed address");
+      takenCrank = newNonce();
+      await squat(await sampleCrank(p.checkpoint, SLOT, seriesId, takenCrank), `the crank's address at nonce ${hex(takenCrank)}, the first the script tries`);
+    }
     const sponsorBefore = o.send ? await lamportsOn(er, p.checkpoint) : 0n;
     const slotBefore = o.send ? await er.getSlot().send() : 0n;
-    await step("ScheduleSample (Hydra crank, 180 runs every 200 slots)", er, [await program.scheduleSample({ keeper: keeper.address, slot: SLOT, seriesId })], keeper);
+    const cranks = await createAtNonce(
+      `ScheduleSample (Hydra crank, ${CONSTANTS.SAMPLE_RUNS} runs every ${CONSTANTS.SAMPLE_INTERVAL_SLOTS} slots)`,
+      async (nonce) => [await program.scheduleSample({ keeper: keeper.address, slot: SLOT, seriesId, nonce })],
+      keeper,
+      takenCrank,
+    );
+    crankAddress = await sampleCrank(p.checkpoint, SLOT, seriesId, cranks.nonce);
     if (o.send) {
       const slotAfter = await er.getSlot().send();
+      const kept = (await read(er, p.series, decodeSeriesTable))?.series[SLOT].crankNonce;
+      check("the series keeps its crank's nonce", hex(kept) === hex(cranks.nonce), `nonce ${hex(cranks.nonce)}`);
+      if (squatting) {
+        const [first] = cranks.refusals;
+        check(
+          "ScheduleSample at the address the stranger funded is refused with AddressTaken, and the next nonce makes the crank",
+          cranks.refusals.length === 1 && customCode(first) === ADDRESS_TAKEN && hex(cranks.nonce) !== hex(takenCrank),
+          `code ${customCode(first)}`,
+        );
+      }
       const account = await accountBytes(er, crankAddress);
       check("the crank exists in the rollup, owned by Hydra", account?.owner === HYDRA_EPHEMERAL_PROGRAM_ID, `${account?.data.length} bytes`);
       // From slot 0 Hydra would run it once a slot until it caught up with the rollup's slot.
       const state = await crankState(crankAddress);
       crankStart = state?.next ?? 0n;
-      const interval = BigInt(SAMPLE_INTERVAL_SLOTS);
+      const interval = BigInt(CONSTANTS.SAMPLE_INTERVAL_SLOTS);
       check(
         "its first run is one interval after the slot it was made in",
         state && state.executed === 0n && crankStart >= slotBefore + interval && crankStart <= slotAfter + interval,
@@ -326,6 +427,7 @@ if (crank || fixing) {
       check("its authority is the checkpoint account", state && Buffer.from(state.authority).equals(Buffer.from(addressBytes(p.checkpoint))));
       measured.crankRent = sponsorBefore - (await lamportsOn(er, p.checkpoint));
       measured.crankBytes = account?.data.length;
+      if (squatting) await squat(crankAddress, "the crank's address, once it exists");
       stopPosting = keepPosting(FIXING_PRICE);
     }
   }
@@ -338,11 +440,11 @@ if (crank || fixing) {
       check("Hydra's crank sampled the fixing three times on its own", !three.timedOut, `${await fixN()} samples ${three.ms} ms after the window opened`);
       const slot1 = await er.getSlot().send();
       measured.rollupSlotMs = Math.round((Date.now() - opened) / Number(slot1 - slot0));
-      const board = await read(er, p.board, decodeBoard);
+      const board = await read(er, program.board, decodeBoard);
       check("its samples are the posted price", board?.quotes[SLOT].fixSum === FIXING_PRICE * BigInt(board?.quotes[SLOT].fixN ?? 0), `sum ${board?.quotes[SLOT].fixSum}`);
       // Once an interval: no more runs than intervals since the first was due.
       const state = await crankState(crankAddress);
-      const due = slot1 >= crankStart ? (slot1 - crankStart) / BigInt(SAMPLE_INTERVAL_SLOTS) + 1n : 0n;
+      const due = slot1 >= crankStart ? (slot1 - crankStart) / BigInt(CONSTANTS.SAMPLE_INTERVAL_SLOTS) + 1n : 0n;
       check("the crank ran once an interval, not once a slot", state && state.executed <= due + 1n, `${state?.executed} runs by slot ${slot1}, ${due} intervals due from ${crankStart}`);
       measured.crankRunsDue = { runs: Number(state?.executed ?? -1n), due: Number(due) };
     }
@@ -365,7 +467,7 @@ if (crank || fixing) {
     await step("Finalize", er, [program.finalize({ slot: SLOT })], keeper);
     await step("SettlePosition", er, [await program.settlePosition({ owner: user.address, index: 0 })], keeper);
     if (o.send) {
-      const board = await read(er, p.board, decodeBoard);
+      const board = await read(er, program.board, decodeBoard);
       check("the fixing is the average of the samples", board?.quotes[SLOT].settlePrice === FIXING_PRICE, `${board?.quotes[SLOT].settlePrice} from ${board?.quotes[SLOT].fixN} samples`);
       // Struck at 150, fixed at 151: the holder gains 1/150 of the notional.
       settledCash = deposit + (notional * 1n * USDC) / PRICE;

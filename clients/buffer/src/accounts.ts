@@ -56,12 +56,12 @@ export const LAYOUTS = {
   Ticket: { size: 80, fields: { owner: 16, requested_total: 48, paid_period: 56 } },
   Checkpoint: {
     size: 80,
-    fields: { in_progress: 10, complete_id: 16, pending_id: 24, finished_at: 32, users_written: 40, dirty_users: 48, dirty_remaining: 56 },
+    fields: { in_progress: 10, complete_id: 16, pending_id: 24, finished_at: 32, users_written: 40, dirty_users: 48, dirty_remaining: 56, board_nonce: 64 },
   },
   Pool: { size: 160, fields: { cash: 16, locked: 24, escrow: 32, min_liability: 40, shares: 48, fees_owed: 56 } },
   Series: {
     size: 64,
-    fields: { id: 0, asset: 4, state: 5, max_cap_bps: 6, expiry: 8, buy_until: 16, open_notional: 24, max_notional: 32, positions: 40 },
+    fields: { id: 0, asset: 4, state: 5, max_cap_bps: 6, expiry: 8, buy_until: 16, open_notional: 24, max_notional: 32, positions: 40, crank_nonce: 48 },
   },
   SeriesTable: { size: 8208, fields: { next_id: 12, series: 16 } },
   AssetPrice: { size: 40, fields: { slot: 0, vol_bps: 32, fwd_bps: 36 } },
@@ -84,6 +84,8 @@ export const DISC = {
 } as const;
 
 const open = (bytes: Uint8Array, name: keyof typeof DISC) => view(bytes, LAYOUTS[name].size, DISC[name]);
+/** A nonce, copied out of the account's bytes. */
+const nonce = (s: View, o: number) => Uint8Array.from(s.slice(o, 8));
 const range = (count: number) => Array.from({ length: count }, (_, i) => i);
 
 export interface AssetConfig {
@@ -206,6 +208,8 @@ export function decodeCheckpoint(bytes: Uint8Array) {
     usersWritten: s.u64(f.users_written),
     dirtyUsers: s.u64(f.dirty_users),
     dirtyRemaining: s.u64(f.dirty_remaining),
+    /** The board's last seed (`boardPda`); all zeros while there is no board. */
+    boardNonce: nonce(s, f.board_nonce),
   };
 }
 export type Checkpoint = ReturnType<typeof decodeCheckpoint>;
@@ -239,6 +243,8 @@ export interface Series {
   openNotional: bigint;
   maxNotional: bigint;
   positions: number;
+  /** The last 8 bytes of the sample crank's seed (`sampleCrank`); all zeros until the listing has its crank. */
+  crankNonce: Uint8Array;
 }
 
 export function decodeSeriesTable(bytes: Uint8Array) {
@@ -258,6 +264,7 @@ export function decodeSeriesTable(bytes: Uint8Array) {
         openNotional: s.u64(o + f.open_notional),
         maxNotional: s.u64(o + f.max_notional),
         positions: s.u32(o + f.positions),
+        crankNonce: nonce(s, o + f.crank_nonce),
       };
     }),
   };

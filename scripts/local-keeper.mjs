@@ -169,7 +169,7 @@ bufferd.stderr.on("data", (chunk) => {
     lines.push({ ms: Date.now() - started, line });
     // The keeper's lines name its actions and signatures; the market and
     // hedger lines can carry CoinGecko prices, which are not printed.
-    if (/^(keeper|quoter|bufferd):/.test(line)) console.log(`      bufferd| ${line}`);
+    if (/^(keeper|quoter|reporters|bufferd):/.test(line)) console.log(`      bufferd| ${line}`);
   }
 });
 const alive = () => exited === null;
@@ -178,10 +178,17 @@ const alive = () => exited === null;
 const topped = await until("the keeper's top-up", async () => alive() && (await lamportsOn(er, p.checkpoint)) >= PAYER_MIN_LAMPORTS, 60_000);
 check("the keeper topped the fee payer up from mainnet", !topped.timedOut, `${await lamportsOn(er, p.checkpoint)} lamports in the rollup, ${topped.ms} ms after bufferd started`);
 
-// ---- 4. The board and its prices.
-const board = await until("the board", async () => alive() && (await accountBytes(er, p.board))?.owner === program.program, 60_000);
-check("the keeper created the ephemeral board", !board.timedOut && (await accountBytes(l1, p.board)) === null, `${board.ms} ms after the top-up`);
-const priced = await until("a SOL price", async () => (await read(er, p.board, decodeBoard))?.assets[SOL].price > 0n, 90_000);
+// ---- 4. The board, at the nonce the checkpoint account keeps, and its prices.
+const board = await until(
+  "the board",
+  async () => {
+    const nonce = alive() && (await read(er, p.checkpoint, decodeCheckpoint))?.boardNonce;
+    return nonce?.some((byte) => byte !== 0) && (await accountBytes(er, await program.useBoard(nonce)))?.owner === program.program;
+  },
+  60_000,
+);
+check("the keeper created the ephemeral board at a nonce the checkpoint account keeps", !board.timedOut && (await accountBytes(l1, program.board)) === null, `${program.board}, ${board.ms} ms after the top-up`);
+const priced = await until("a SOL price", async () => (await read(er, program.board, decodeBoard))?.assets[SOL].price > 0n, 90_000);
 check("the reporter posted a SOL price to the board", !priced.timedOut, `${priced.ms} ms after the board`);
 
 // ---- 5. Pool capital, so the keeper can list; the quoter then quotes.
@@ -201,7 +208,7 @@ if (listing.value) {
   const quote = await until(
     "its quote",
     async () => {
-      const q = (await read(er, p.board, decodeBoard))?.quotes[slot];
+      const q = (await read(er, program.board, decodeBoard))?.quotes[slot];
       return q && q.seriesId === series.id && q.capBps.some((cap) => cap > 0) ? q : null;
     },
     60_000,

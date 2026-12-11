@@ -14,7 +14,8 @@ pub use buffer::{
     Error, ID,
 };
 pub use rollup_kit::{
-    per::crank, pinocchio::error::ProgramError, reference::Slot, Error as KitError,
+    magicblock::Nonce, per::crank, pinocchio::error::ProgramError, reference::Slot,
+    Error as KitError,
 };
 pub use rollup_kit_test::*;
 
@@ -31,6 +32,10 @@ pub const B5: u8 = 0;
 pub const B10: u8 = 1;
 pub const B20: u8 = 2;
 pub const HYDRA: Address = crank::HYDRA_EPHEMERAL_PROGRAM_ID;
+/// The nonce `World::init_board` makes the board at, and the one
+/// `World::schedule_sample` gives a crank.
+pub const BOARD_NONCE: Nonce = *b"board-01";
+pub const CRANK_NONCE: Nonce = *b"crank-01";
 
 pub fn pda(seeds: &[&[u8]]) -> Address {
     Address::find_program_address(seeds, &ID).0
@@ -53,8 +58,12 @@ pub fn pool() -> Address {
 pub fn series() -> Address {
     pda(&[SERIES_SEED])
 }
+/// The board at `BOARD_NONCE`, the one every world makes.
 pub fn board() -> Address {
-    pda(&[BOARD_SEED])
+    board_at(&BOARD_NONCE)
+}
+pub fn board_at(nonce: &Nonce) -> Address {
+    pda(&[BOARD_SEED, nonce])
 }
 pub fn receipt(owner: &Address) -> Address {
     pda(&[RECEIPT_SEED, owner.as_ref()])
@@ -65,8 +74,11 @@ pub fn user(owner: &Address) -> Address {
 pub fn ticket(owner: &Address) -> Address {
     pda(&[TICKET_SEED, owner.as_ref()])
 }
-pub fn sample_crank(slot: u8, id: u32) -> Address {
-    crank::crank_address(&checkpoint(), &crank_seed(slot, id))
+pub fn sample_crank(slot: u8, id: u32, nonce: &Nonce) -> Address {
+    crank::crank_address(
+        &checkpoint(),
+        &crank::nonce_seed(crank_seed(slot, id), nonce),
+    )
 }
 
 pub type Sent = Result<TransactionMetadata, String>;
@@ -109,6 +121,8 @@ pub struct World {
     pub settings: Settings,
     /// The last price posted per asset, for `refresh`.
     pub prices: [i64; MAX_ASSETS],
+    /// The nonce of the board in use: the one the checkpoint account keeps.
+    pub board_nonce: Nonce,
 }
 
 impl World {
@@ -133,6 +147,7 @@ impl World {
             validator: LOCAL,
             settings: Settings::DEFAULT,
             prices: [0; MAX_ASSETS],
+            board_nonce: BOARD_NONCE,
         }
     }
 
@@ -281,22 +296,63 @@ impl World {
         self.init_singletons_as(&admin)
     }
 
-    pub fn init_board_as(&mut self, keeper: &Keypair) -> Sent {
-        // The mock Magic program hands over an account the test staged.
-        if self.rollup() && !self.env.exists(&board()) {
-            self.env.stage_ephemeral(board(), size_of::<Board>());
-        }
-        let accounts = vec![
-            ws(keeper.pubkey()),
+    /// The board in use: `["board", nonce]` at the nonce the checkpoint
+    /// account keeps.
+    pub fn board(&self) -> Address {
+        board_at(&self.board_nonce)
+    }
+
+    /// `InitBoard` at `nonce`, with the board the checkpoint account names
+    /// (if any) as the last account.
+    pub fn init_board_ix(&self, keeper: &Address, nonce: &Nonce) -> Instruction {
+        let mut accounts = vec![
+            ws(*keeper),
             r(config()),
             w(checkpoint()),
-            w(board()),
+            w(board_at(nonce)),
             r(SYSTEM),
             w(MAGIC_VAULT),
             r(MAGIC_PROGRAM),
         ];
-        self.env
-            .send(self.env.ix(vec![INIT_BOARD], accounts), &[keeper])
+        let current = self.stored_board_nonce();
+        if current != [0; 8] {
+            accounts.push(r(board_at(&current)));
+        }
+        let mut data = vec![INIT_BOARD];
+        data.extend_from_slice(nonce);
+        self.env.ix(data, accounts)
+    }
+
+    /// `InitBoard` at `nonce`; afterwards the world uses the board the
+    /// checkpoint account names.
+    pub fn init_board_at(&mut self, keeper: &Keypair, nonce: &Nonce) -> Sent {
+        // The mock Magic program hands over an account the test staged.
+        if self.rollup() && !self.env.exists(&board_at(nonce)) {
+            self.env
+                .stage_ephemeral(board_at(nonce), size_of::<Board>());
+        }
+        let ix = self.init_board_ix(&keeper.pubkey(), nonce);
+        let sent = self.env.send(ix, &[keeper]);
+        let current = self.stored_board_nonce();
+        if current != [0; 8] {
+            self.board_nonce = current;
+        }
+        sent
+    }
+
+    /// The board nonce the checkpoint account keeps (zeros: no board, or no
+    /// checkpoint account yet).
+    pub fn stored_board_nonce(&self) -> Nonce {
+        if self.env.exists(&checkpoint()) {
+            self.checkpoint_state().board_nonce
+        } else {
+            [0; 8]
+        }
+    }
+
+    pub fn init_board_as(&mut self, keeper: &Keypair) -> Sent {
+        let nonce = self.board_nonce;
+        self.init_board_at(keeper, &nonce)
     }
 
     pub fn init_board(&mut self) -> Sent {
@@ -470,7 +526,7 @@ impl World {
         data.extend_from_slice(&publish_time.to_le_bytes());
         data.extend_from_slice(&vol_bps.to_le_bytes());
         data.extend_from_slice(&fwd_bps.to_le_bytes());
-        let accounts = vec![rs(*reporter), r(config()), w(board())];
+        let accounts = vec![rs(*reporter), r(config()), r(checkpoint()), w(self.board())];
         self.env.ix(data, accounts)
     }
 
@@ -547,7 +603,13 @@ impl World {
                 data.extend_from_slice(&cap.to_le_bytes());
             }
         }
-        let accounts = vec![rs(*reporter), r(config()), r(series()), w(board())];
+        let accounts = vec![
+            rs(*reporter),
+            r(config()),
+            r(series()),
+            r(checkpoint()),
+            w(self.board()),
+        ];
         self.env.ix(data, accounts)
     }
 
@@ -564,7 +626,13 @@ impl World {
     pub fn post_mark_ix(&self, reporter: &Address, mark: u64) -> Instruction {
         let mut data = vec![POST_POOL_MARK];
         data.extend_from_slice(&mark.to_le_bytes());
-        let accounts = vec![rs(*reporter), r(config()), r(pool()), w(board())];
+        let accounts = vec![
+            rs(*reporter),
+            r(config()),
+            r(pool()),
+            r(checkpoint()),
+            w(self.board()),
+        ];
         self.env.ix(data, accounts)
     }
 
@@ -596,7 +664,13 @@ impl World {
         data.extend_from_slice(&buy_until.to_le_bytes());
         data.extend_from_slice(&max_cap_bps.to_le_bytes());
         data.extend_from_slice(&max_notional.to_le_bytes());
-        let accounts = vec![rs(keeper.pubkey()), r(config()), w(series()), w(board())];
+        let accounts = vec![
+            rs(keeper.pubkey()),
+            r(config()),
+            w(series()),
+            r(checkpoint()),
+            w(self.board()),
+        ];
         self.env.send(self.env.ix(data, accounts), &[keeper])
     }
 
@@ -619,8 +693,10 @@ impl World {
     }
 
     pub fn sample_ix(&self, slot: u8) -> Instruction {
-        self.env
-            .ix(vec![SAMPLE, slot], vec![w(series()), w(board())])
+        self.env.ix(
+            vec![SAMPLE, slot],
+            vec![w(series()), r(checkpoint()), w(self.board())],
+        )
     }
 
     pub fn sample(&mut self, slot: u8) -> Sent {
@@ -628,9 +704,10 @@ impl World {
     }
 
     pub fn finalize(&mut self, slot: u8) -> Sent {
-        let ix = self
-            .env
-            .ix(vec![FINALIZE, slot], vec![w(series()), w(board())]);
+        let ix = self.env.ix(
+            vec![FINALIZE, slot],
+            vec![w(series()), r(checkpoint()), w(self.board())],
+        );
         self.env.send_payer(ix)
     }
 
@@ -657,28 +734,34 @@ impl World {
         self.finalize(slot).expect("Finalize");
     }
 
-    pub fn schedule_sample_as(&mut self, keeper: &Keypair, slot: u8, crank: Address) -> Sent {
+    pub fn schedule_sample_as(
+        &mut self,
+        keeper: &Keypair,
+        slot: u8,
+        nonce: &Nonce,
+        crank: Address,
+    ) -> Sent {
         let accounts = vec![
             rs(keeper.pubkey()),
             r(config()),
             w(checkpoint()),
-            r(series()),
-            r(board()),
+            w(series()),
+            r(self.board()),
             w(crank),
             w(MAGIC_VAULT),
             r(MAGIC_PROGRAM),
             r(HYDRA),
         ];
-        self.env.send(
-            self.env.ix(vec![SCHEDULE_SAMPLE, slot], accounts),
-            &[keeper],
-        )
+        let mut data = vec![SCHEDULE_SAMPLE, slot];
+        data.extend_from_slice(nonce);
+        self.env.send(self.env.ix(data, accounts), &[keeper])
     }
 
+    /// `ScheduleSample` at `CRANK_NONCE`.
     pub fn schedule_sample(&mut self, slot: u8) -> Sent {
         let keeper = self.keeper.insecure_clone();
-        let crank = sample_crank(slot, self.series_at(slot).id);
-        self.schedule_sample_as(&keeper, slot, crank)
+        let crank = sample_crank(slot, self.series_at(slot).id, &CRANK_NONCE);
+        self.schedule_sample_as(&keeper, slot, &CRANK_NONCE, crank)
     }
 
     // ---- positions
@@ -703,7 +786,7 @@ impl World {
             r(ticket(&key)),
             w(pool()),
             w(series()),
-            r(board()),
+            r(self.board()),
             w(checkpoint()),
         ];
         self.env.send(self.env.ix(data, accounts), &[owner])
@@ -741,7 +824,7 @@ impl World {
             r(ticket(owner)),
             w(pool()),
             w(series()),
-            r(board()),
+            r(self.board()),
             w(checkpoint()),
         ];
         self.env.send(self.env.ix(data, accounts), &[reporter])
@@ -759,7 +842,7 @@ impl World {
             r(ticket(owner)),
             w(pool()),
             w(series()),
-            r(board()),
+            r(self.board()),
             w(checkpoint()),
         ];
         self.env.ix(vec![SETTLE_POSITION, index], accounts)
@@ -782,7 +865,7 @@ impl World {
             r(receipt(&key)),
             r(ticket(&key)),
             w(pool()),
-            r(board()),
+            r(self.board()),
             w(checkpoint()),
         ];
         self.env.send(self.env.ix(data, accounts), &[owner])
@@ -805,7 +888,7 @@ impl World {
             r(receipt(&key)),
             r(ticket(&key)),
             w(pool()),
-            r(board()),
+            r(self.board()),
             w(checkpoint()),
         ];
         self.env
@@ -931,10 +1014,10 @@ impl World {
         self.env.get::<SeriesTable>(&series()).series[slot as usize]
     }
     pub fn quote_at(&self, slot: u8) -> Quote {
-        self.env.get::<Board>(&board()).quotes[slot as usize]
+        self.board_state().quotes[slot as usize]
     }
     pub fn board_state(&self) -> Board {
-        self.env.get::<Board>(&board())
+        self.env.get::<Board>(&self.board())
     }
     pub fn wallet_tokens(&self, owner: &Address) -> u64 {
         self.env.token_balance(&self.ata(owner))

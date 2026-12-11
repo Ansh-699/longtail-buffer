@@ -58,12 +58,21 @@ export interface Rollup {
 
 export async function fetchRollup(owner: string | null): Promise<Rollup> {
   const p = await program();
-  const keys: string[] = [p.pdas.board, p.pdas.series, p.pdas.pool];
+  // The checkpoint account names the board (`["board", nonce]`); read the
+  // one named last time beside it, and follow it when it moved.
+  const keys: string[] = [p.pdas.checkpoint, p.board ?? p.pdas.checkpoint, p.pdas.series, p.pdas.pool];
   if (owner) {
     const user = await p.user(address(owner));
     keys.push(user.user, user.ticket);
   }
-  const [board, table, pool, user, ticket] = await fetchAccounts(er, keys);
+  const [checkpoint, named, table, pool, user, ticket] = await fetchAccounts(er, keys);
+  let board = named;
+  const nonce = tryDecode(checkpoint, buffer.decodeCheckpoint)?.boardNonce;
+  if (!nonce?.some((byte) => byte !== 0)) {
+    board = null;
+  } else if ((await buffer.boardPda(p.program, nonce)) !== p.board) {
+    [board] = await fetchAccounts(er, [await p.useBoard(nonce)]);
+  }
   return {
     board: tryDecode(board, buffer.decodeBoard),
     table: tryDecode(table, buffer.decodeSeriesTable),

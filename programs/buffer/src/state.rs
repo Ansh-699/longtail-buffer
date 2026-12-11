@@ -8,6 +8,7 @@
 use pinocchio::{error::ProgramError, AccountView, Address};
 use rollup_kit::{
     account::{load, load_mut, Layout},
+    magicblock::Nonce,
     reference::Slot,
 };
 
@@ -20,6 +21,8 @@ pub const TICKET_SEED: &[u8] = b"ticket";
 pub const CHECKPOINT_SEED: &[u8] = b"checkpoint";
 pub const POOL_SEED: &[u8] = b"pool";
 pub const SERIES_SEED: &[u8] = b"series";
+/// The board is `["board", nonce]`, the nonce kept by the checkpoint account
+/// (`Checkpoint::board_nonce`).
 pub const BOARD_SEED: &[u8] = b"board";
 
 pub const MAX_ASSETS: usize = 16;
@@ -269,7 +272,8 @@ pub struct Ticket {
 }
 
 /// The global checkpoint. Also the program's fee payer in the rollup: it
-/// signs commits and sponsors the board and the cranks.
+/// signs commits and sponsors the board and the cranks, and it keeps the
+/// board's nonce.
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct Checkpoint {
@@ -287,7 +291,12 @@ pub struct Checkpoint {
     /// pending checkpoint.
     pub dirty_users: u64,
     pub dirty_remaining: u64,
-    pub _reserved: [u8; 16],
+    /// The board's last seed, chosen by the keeper in `InitBoard`; zeros
+    /// while there is none. At a fixed address anyone could block the board
+    /// for good by funding it on Solana first: the rollup then refuses to
+    /// create it there.
+    pub board_nonce: Nonce,
+    pub _reserved: [u8; 8],
 }
 
 /// The pool every position trades against.
@@ -339,7 +348,10 @@ pub struct Series {
     /// Open positions.
     pub positions: u32,
     pub _pad: [u8; 4],
-    pub _reserved: [u8; 16],
+    /// The last 8 bytes of the sample crank's seed, chosen by the keeper in
+    /// `ScheduleSample`; zeros until the listing has its crank.
+    pub crank_nonce: Nonce,
+    pub _reserved: [u8; 8],
 }
 
 /// Every series in one account: one delegation and one commit.
@@ -498,16 +510,24 @@ pub fn load_series<'a>(
     load_mut::<SeriesTable, 1>(view, &[SERIES_SEED], program_id)
 }
 
+/// The board's nonce, kept by the checkpoint account: every instruction
+/// finds the board through it.
+pub fn board_nonce(checkpoint: &AccountView, program_id: &Address) -> Result<Nonce, ProgramError> {
+    Ok(load::<Checkpoint, 1>(checkpoint, &[CHECKPOINT_SEED], program_id, false)?.board_nonce)
+}
+
 pub fn load_board<'a>(
     view: &'a AccountView,
+    nonce: &Nonce,
     program_id: &Address,
 ) -> Result<&'a Board, ProgramError> {
-    load::<Board, 1>(view, &[BOARD_SEED], program_id, false)
+    load::<Board, 2>(view, &[BOARD_SEED, nonce], program_id, false)
 }
 
 pub fn load_board_mut<'a>(
     view: &'a AccountView,
+    nonce: &Nonce,
     program_id: &Address,
 ) -> Result<&'a mut Board, ProgramError> {
-    load_mut::<Board, 1>(view, &[BOARD_SEED], program_id)
+    load_mut::<Board, 2>(view, &[BOARD_SEED, nonce], program_id)
 }

@@ -38,22 +38,43 @@ fn the_board_is_created_once_by_the_keeper() {
     let reporter = world.reporter.insecure_clone();
     assert_err(world.init_board_as(&reporter), Error::Unauthorized);
 
-    // Some other address as the board.
+    // Some other address as the board, the board of another nonce, no
+    // nonce, or one of all zeros (what the checkpoint keeps for "none").
     let keeper = world.keeper.insecure_clone();
-    let wrong = world.env.ix(
-        vec![INIT_BOARD],
-        vec![
-            ws(keeper.pubkey()),
-            r(config()),
-            w(checkpoint()),
-            w(Address::new_from_array([50; 32])),
-            r(SYSTEM),
-            w(MAGIC_VAULT),
-            r(MAGIC_PROGRAM),
-        ],
-    );
-    assert_err(world.env.send(wrong, &[&keeper]), KitError::InvalidAccount);
+    for (board, data) in [
+        (Address::new_from_array([50; 32]), BOARD_NONCE.to_vec()),
+        (board_at(b"board-02"), BOARD_NONCE.to_vec()),
+        (board(), vec![]),
+        (board_at(&[0; 8]), vec![0; 8]),
+    ] {
+        let wrong = world.env.ix(
+            [&[INIT_BOARD][..], &data].concat(),
+            vec![
+                ws(keeper.pubkey()),
+                r(config()),
+                w(checkpoint()),
+                w(board),
+                r(SYSTEM),
+                w(MAGIC_VAULT),
+                r(MAGIC_PROGRAM),
+            ],
+        );
+        let refused = world.env.send(wrong, &[&keeper]).unwrap_err();
+        assert!(
+            [
+                code(KitError::InvalidAccount),
+                code(KitError::InvalidInstruction),
+                code(KitError::InvalidValue)
+            ]
+            .iter()
+            .any(|c| refused.contains(c)),
+            "{refused}"
+        );
+    }
+    assert_eq!(world.stored_board_nonce(), [0; 8]);
 
+    // The board is `["board", nonce]` and the checkpoint account keeps the
+    // nonce: every other instruction finds the board through it.
     world.init_board().unwrap();
     let data = world.env.data(&board());
     assert_eq!(
@@ -61,15 +82,64 @@ fn the_board_is_created_once_by_the_keeper() {
         (&b"BUFBOARD"[..], 1, size_of::<Board>())
     );
     assert_eq!(world.env.owner(&board()), Some(ID));
+    assert_eq!(world.stored_board_nonce(), BOARD_NONCE);
 
-    // Sending it again changes nothing: the keeper does so at every start.
+    // Sending it again changes nothing, whatever nonce it carries: the
+    // keeper does so at every start, and a board that exists is never
+    // replaced. It must name the board the checkpoint account keeps.
     world.set_asset(SOL, 1, 5_000, POOL).unwrap();
     world.post_price(SOL, PX);
     let before = world.env.data(&board());
     world.init_board().unwrap();
     let admin = world.env.payer.insecure_clone();
     world.init_board_as(&admin).unwrap();
+    world.init_board_at(&keeper, b"board-02").unwrap();
+    assert!(!world.env.exists(&board_at(b"board-02")));
     assert_eq!(world.env.data(&board()), before);
+    assert_eq!(world.stored_board_nonce(), BOARD_NONCE);
+    let mut without = world.init_board_ix(&keeper.pubkey(), b"board-02");
+    without.accounts.pop();
+    assert_err(
+        world.env.send(without.clone(), &[&keeper]),
+        ProgramError::NotEnoughAccountKeys,
+    );
+    without.accounts.push(r(board_at(b"board-02")));
+    assert_err(
+        world.env.send(without, &[&keeper]),
+        KitError::InvalidAccount,
+    );
+}
+
+/// Every instruction that reads the board finds it through the nonce the
+/// checkpoint account keeps, whatever that is (the other tests all use
+/// `BOARD_NONCE`): posts, quotes, the mark, listing, buying, the pool's
+/// value, an exit, the fixing and settlement.
+#[test]
+fn every_reader_finds_the_board_through_the_checkpoints_nonce() {
+    let mut world = World::bare();
+    world.board_nonce = *b"board-77";
+    world.setup(LOCAL);
+    assert_eq!(world.stored_board_nonce(), *b"board-77");
+    assert!(!world.env.exists(&board()));
+    world.post_price(SOL, PX);
+    world.provider(21, POOL);
+    let alice = world.user(11, 1_000 * USDC);
+    let key = alice.pubkey();
+    world.list(0, SOL, 7);
+    world.refresh();
+    world.quote(0, CAPS).unwrap();
+    world.buy(&alice, 0, B10, N, 0).unwrap();
+    world.buy(&alice, 0, B10, N, 0).unwrap();
+    world.post_mark(world.pool_state().min_liability).unwrap();
+    world.lp_deposit(&alice, 10 * USDC).unwrap();
+    world.request_exit(&alice, 1, 1).unwrap();
+    world.fill_exit(&key, 1, N).unwrap();
+    world.fix(0);
+    world.settle(&key, 0).unwrap();
+    assert_eq!(world.account(&key).positions[0].state, POSITION_EMPTY);
+    // The board of another nonce is no board, even a real one.
+    world.board_nonce = BOARD_NONCE;
+    assert_err(world.post_now(SOL, PX), KitError::InvalidAccount);
 }
 
 #[test]
@@ -119,9 +189,15 @@ fn only_a_reporter_posts_and_only_inside_the_caps() {
     data.extend_from_slice(&[0; 8]);
     data.extend_from_slice(&now.to_le_bytes());
     data.extend_from_slice(&[0; 8]);
-    let unsigned = world
-        .env
-        .ix(data, vec![r(reporter.pubkey()), r(config()), w(board())]);
+    let unsigned = world.env.ix(
+        data,
+        vec![
+            r(reporter.pubkey()),
+            r(config()),
+            r(checkpoint()),
+            w(board()),
+        ],
+    );
     assert_err(world.env.send(unsigned, &[&keeper]), Error::Unauthorized);
 
     let post = |world: &mut World, asset, price, confidence, time, fwd| {
@@ -246,7 +322,13 @@ fn quotes_are_posted_per_series_within_its_cap_limit() {
     );
     assert_eq!(world.quote_at(0).cap_bps, [1, 2, 3]);
     // Bytes after the last quote, or a count larger than the data.
-    let accounts = vec![rs(reporter.pubkey()), r(config()), r(series()), w(board())];
+    let accounts = vec![
+        rs(reporter.pubkey()),
+        r(config()),
+        r(series()),
+        r(checkpoint()),
+        w(board()),
+    ];
     for data in [
         vec![POST_QUOTES, 1, 0, 1, 0, 2, 0, 3, 0, 9],
         vec![POST_QUOTES, 2, 0, 1, 0, 2, 0, 3, 0],
@@ -282,7 +364,8 @@ fn listing_sets_the_terms_and_clears_the_board_slot() {
             max_notional: 100_000 * USDC,
             positions: 0,
             _pad: [0; 4],
-            _reserved: [0; 16],
+            crank_nonce: [0; 8],
+            _reserved: [0; 8],
         }
     );
     assert_eq!(world.series_at(1).state, SERIES_FREE);
@@ -823,7 +906,7 @@ fn the_crank_form_of_sample_skips_quietly_what_is_not_due() {
     let quiet = |world: &mut World, slot: u8| {
         let ix = world.env.ix(
             vec![SAMPLE, slot, SAMPLE_QUIET],
-            vec![w(series()), w(board())],
+            vec![w(series()), r(checkpoint()), w(board())],
         );
         world.env.send_payer(ix)
     };
@@ -1003,11 +1086,11 @@ fn a_fixing_lost_with_the_board_is_made_again_after_the_deadline() {
 
 #[test]
 fn the_keeper_schedules_the_sample_crank_around_the_window() {
-    // Local mode runs the checks and schedules nothing.
+    // Local mode runs the checks and keeps the nonce; it makes no crank.
     let (mut world, _alice, expiry) = setup();
     let stranger = world.env.funded(Keypair::new());
     let reporter = world.reporter.insecure_clone();
-    let crank = sample_crank(0, 1);
+    let crank = sample_crank(0, 1, &CRANK_NONCE);
     world
         .env
         .set_time(expiry - FIXING_WINDOW - SCHEDULE_LEAD - 1);
@@ -1015,22 +1098,38 @@ fn the_keeper_schedules_the_sample_crank_around_the_window() {
     world.tick(1);
     for signer in [&stranger, &reporter] {
         assert_err(
-            world.schedule_sample_as(signer, 0, crank),
+            world.schedule_sample_as(signer, 0, &CRANK_NONCE, crank),
             Error::Unauthorized,
         );
     }
-    world.schedule_sample(0).unwrap();
-    let admin = world.env.payer.insecure_clone();
-    world.schedule_sample_as(&admin, 0, crank).unwrap();
-    assert_err(world.schedule_sample(1), Error::SeriesClosed);
+    // A nonce of all zeros is what the series keeps for "no crank yet".
     let keeper = world.keeper.insecure_clone();
+    assert_err(
+        world.schedule_sample_as(&keeper, 0, &[0; 8], crank),
+        KitError::InvalidValue,
+    );
+    assert_eq!(world.series_at(0).crank_nonce, [0; 8]);
+    let admin = world.env.payer.insecure_clone();
+    world
+        .schedule_sample_as(&admin, 0, &CRANK_NONCE, crank)
+        .unwrap();
+    assert_eq!(world.series_at(0).crank_nonce, CRANK_NONCE);
+    // One crank a listing, whatever nonce a second one would take.
+    assert_err(world.schedule_sample(0), KitError::AlreadyInitialized);
+    assert_err(
+        world.schedule_sample_as(&keeper, 0, b"crank-02", sample_crank(0, 1, b"crank-02")),
+        KitError::AlreadyInitialized,
+    );
+    assert_err(world.schedule_sample(1), Error::SeriesClosed);
+    let mut data = vec![SCHEDULE_SAMPLE, 128];
+    data.extend_from_slice(&CRANK_NONCE);
     let beyond = world.env.ix(
-        vec![SCHEDULE_SAMPLE, 128],
+        data,
         vec![
             rs(keeper.pubkey()),
             r(config()),
             w(checkpoint()),
-            r(series()),
+            w(series()),
             r(board()),
             w(crank),
             w(MAGIC_VAULT),
@@ -1042,10 +1141,13 @@ fn the_keeper_schedules_the_sample_crank_around_the_window() {
         world.env.send(beyond, &[&keeper]),
         Error::InvalidInstruction,
     );
-    world.env.set_time(expiry - 1);
-    world.schedule_sample(0).unwrap();
+    // A listing in its last second may still get its crank; at expiry not.
+    let later = world.list(2, SOL, 7);
+    world.list(3, SOL, 7);
+    world.env.set_time(later - 1);
+    world.schedule_sample(2).unwrap();
     world.tick(1);
-    assert_err(world.schedule_sample(0), Error::OutsideWindow);
+    assert_err(world.schedule_sample(3), Error::OutsideWindow);
 }
 
 // ---- settlement

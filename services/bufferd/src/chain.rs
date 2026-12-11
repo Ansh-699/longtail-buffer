@@ -7,7 +7,12 @@
 use anyhow::{bail, Result};
 use buffer::{opcode, series::crank_seed, state::*};
 use feed_kit::solana::{find_program_address, pubkey, AccountMeta, Instruction, Pubkey};
-use rollup_kit::{account::Layout, magicblock, per::crank, pinocchio::Address};
+use rollup_kit::{
+    account::Layout,
+    magicblock::{self, Nonce},
+    per::crank,
+    pinocchio::Address,
+};
 
 pub const SYSTEM_PROGRAM: Pubkey = [0; 32];
 pub const TOKEN_PROGRAM: &str = "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA";
@@ -71,7 +76,7 @@ pub struct UserAddresses {
     pub token: Pubkey,
 }
 
-/// The program's fixed addresses.
+/// The program's fixed addresses, and the board in use.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Program {
     pub id: Pubkey,
@@ -84,6 +89,9 @@ pub struct Program {
     pub checkpoint: Pubkey,
     pub pool: Pubkey,
     pub series: Pubkey,
+    /// The board the builders name: `["board", nonce]` at the nonce the
+    /// checkpoint account keeps ([`Program::with_board`]). All zeros until
+    /// that is known, and the program refuses what names it then.
     pub board: Pubkey,
 }
 
@@ -100,8 +108,20 @@ impl Program {
             checkpoint: pda(CHECKPOINT_SEED),
             pool: pda(POOL_SEED),
             series: pda(SERIES_SEED),
-            board: pda(BOARD_SEED),
+            board: [0; 32],
         }
+    }
+
+    /// The board at `nonce`: not at a fixed address, because anyone could
+    /// block one for good by funding it on Solana first.
+    pub fn board_at(&self, nonce: &Nonce) -> Pubkey {
+        find_program_address(&[BOARD_SEED, nonce], &self.id)
+    }
+
+    /// This program naming the board at the checkpoint account's `nonce`.
+    pub fn with_board(mut self, nonce: &Nonce) -> Self {
+        self.board = self.board_at(nonce);
+        self
     }
 
     pub fn user(&self, owner: &Pubkey) -> UserAddresses {
@@ -118,10 +138,12 @@ impl Program {
         }
     }
 
-    /// The Hydra crank that samples listing `series_id` in `slot`.
-    pub fn sample_crank(&self, slot: u8, series_id: u32) -> Pubkey {
+    /// The Hydra crank that samples listing `series_id` in `slot`, made at
+    /// `nonce` (the series keeps it).
+    pub fn sample_crank(&self, slot: u8, series_id: u32, nonce: &Nonce) -> Pubkey {
         let sponsor = Address::new_from_array(self.checkpoint);
-        crank::crank_address(&sponsor, &crank_seed(slot, series_id)).to_bytes()
+        let seed = crank::nonce_seed(crank_seed(slot, series_id), nonce);
+        crank::crank_address(&sponsor, &seed).to_bytes()
     }
 
     /// What a committing instruction appends in rollup mode.
@@ -146,19 +168,24 @@ impl Program {
 
     // ---- the keeper's
 
-    pub fn init_board(&self, keeper: &Pubkey) -> Instruction {
-        self.ix(
-            vec![opcode::INIT_BOARD],
-            vec![
-                ws(*keeper),
-                r(self.config),
-                w(self.checkpoint),
-                w(self.board),
-                r(SYSTEM_PROGRAM),
-                w(magicblock::EPHEMERAL_VAULT_ID.to_bytes()),
-                r(magicblock::MAGIC_PROGRAM_ID.to_bytes()),
-            ],
-        )
+    /// The board at `nonce` (fresh for every try), unless the board the
+    /// checkpoint account names, at `current`, still exists.
+    pub fn init_board(&self, keeper: &Pubkey, nonce: &Nonce, current: &Nonce) -> Instruction {
+        let mut accounts = vec![
+            ws(*keeper),
+            r(self.config),
+            w(self.checkpoint),
+            w(self.board_at(nonce)),
+            r(SYSTEM_PROGRAM),
+            w(magicblock::EPHEMERAL_VAULT_ID.to_bytes()),
+            r(magicblock::MAGIC_PROGRAM_ID.to_bytes()),
+        ];
+        if *current != [0; 8] {
+            accounts.push(r(self.board_at(current)));
+        }
+        let mut data = vec![opcode::INIT_BOARD];
+        data.extend_from_slice(nonce);
+        self.ix(data, accounts)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -179,20 +206,36 @@ impl Program {
         data.extend_from_slice(&max_notional.to_le_bytes());
         self.ix(
             data,
-            vec![rs(*keeper), r(self.config), w(self.series), w(self.board)],
+            vec![
+                rs(*keeper),
+                r(self.config),
+                w(self.series),
+                r(self.checkpoint),
+                w(self.board),
+            ],
         )
     }
 
-    pub fn schedule_sample(&self, keeper: &Pubkey, slot: u8, series_id: u32) -> Instruction {
+    /// The crank of listing `series_id` in `slot`, at `nonce` (fresh for
+    /// every try).
+    pub fn schedule_sample(
+        &self,
+        keeper: &Pubkey,
+        slot: u8,
+        series_id: u32,
+        nonce: &Nonce,
+    ) -> Instruction {
+        let mut data = vec![opcode::SCHEDULE_SAMPLE, slot];
+        data.extend_from_slice(nonce);
         self.ix(
-            vec![opcode::SCHEDULE_SAMPLE, slot],
+            data,
             vec![
                 rs(*keeper),
                 r(self.config),
                 w(self.checkpoint),
-                r(self.series),
+                w(self.series),
                 r(self.board),
-                w(self.sample_crank(slot, series_id)),
+                w(self.sample_crank(slot, series_id, nonce)),
                 w(magicblock::EPHEMERAL_VAULT_ID.to_bytes()),
                 r(magicblock::MAGIC_PROGRAM_ID.to_bytes()),
                 r(crank::HYDRA_EPHEMERAL_PROGRAM_ID.to_bytes()),
@@ -203,14 +246,14 @@ impl Program {
     pub fn sample(&self, slot: u8) -> Instruction {
         self.ix(
             vec![opcode::SAMPLE, slot],
-            vec![w(self.series), w(self.board)],
+            vec![w(self.series), r(self.checkpoint), w(self.board)],
         )
     }
 
     pub fn finalize(&self, slot: u8) -> Instruction {
         self.ix(
             vec![opcode::FINALIZE, slot],
-            vec![w(self.series), w(self.board)],
+            vec![w(self.series), r(self.checkpoint), w(self.board)],
         )
     }
 
@@ -303,7 +346,15 @@ impl Program {
         data.extend_from_slice(&publish_time.to_le_bytes());
         data.extend_from_slice(&vol_bps.to_le_bytes());
         data.extend_from_slice(&fwd_bps.to_le_bytes());
-        self.ix(data, vec![rs(*reporter), r(self.config), w(self.board)])
+        self.ix(
+            data,
+            vec![
+                rs(*reporter),
+                r(self.config),
+                r(self.checkpoint),
+                w(self.board),
+            ],
+        )
     }
 
     /// At most 32 quotes: `(slot, one cap per buffer tier)`.
@@ -317,7 +368,13 @@ impl Program {
         }
         self.ix(
             data,
-            vec![rs(*reporter), r(self.config), r(self.series), w(self.board)],
+            vec![
+                rs(*reporter),
+                r(self.config),
+                r(self.series),
+                r(self.checkpoint),
+                w(self.board),
+            ],
         )
     }
 
@@ -326,7 +383,13 @@ impl Program {
         data.extend_from_slice(&mark.to_le_bytes());
         self.ix(
             data,
-            vec![rs(*reporter), r(self.config), r(self.pool), w(self.board)],
+            vec![
+                rs(*reporter),
+                r(self.config),
+                r(self.pool),
+                r(self.checkpoint),
+                w(self.board),
+            ],
         )
     }
 
@@ -389,6 +452,11 @@ mod tests {
             key("mint"),
             key("validator"),
         )
+        .with_board(&nonce(&fixture["inputs"]["boardNonce"]))
+    }
+
+    fn nonce(hex: &Value) -> Nonce {
+        unhex(hex.as_str().unwrap()).try_into().unwrap()
     }
 
     fn hex(bytes: &[u8]) -> String {
@@ -461,6 +529,7 @@ mod tests {
         let crank = program.sample_crank(
             fixture["inputs"]["sampleSlot"].as_u64().unwrap() as u8,
             fixture["inputs"]["sampleSeriesId"].as_u64().unwrap() as u32,
+            &nonce(&fixture["inputs"]["crankNonce"]),
         );
         for (name, ours) in [
             ("config", program.config),
@@ -487,7 +556,9 @@ mod tests {
     #[test]
     fn every_instruction_the_service_sends_is_built_as_the_program_accepted_it() {
         let f = fixture();
-        assert_same(&f, "initBoard", |p, a| p.init_board(&key(a, "keeper")));
+        assert_same(&f, "initBoard", |p, a| {
+            p.init_board(&key(a, "keeper"), &nonce(&a["nonce"]), &[0; 8])
+        });
         assert_same(&f, "listSeries", |p, a| {
             p.list_series(
                 &key(a, "keeper"),
@@ -504,6 +575,7 @@ mod tests {
                 &key(a, "keeper"),
                 int(a, "slot") as u8,
                 int(a, "seriesId") as u32,
+                &nonce(&a["nonce"]),
             )
         });
         assert_same(&f, "sample", |p, a| p.sample(int(a, "slot") as u8));

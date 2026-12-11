@@ -60,13 +60,16 @@ export const CONSTANTS = {
   /** A pool redemption request can be completed for this long once its delay has passed, then lapses. */
   REDEEM_WINDOW: 86_400,
   SCHEDULE_LEAD: 60,
+  /** Rollup slots between two runs of the sample crank, and how many runs it has. */
+  SAMPLE_INTERVAL_SLOTS: 200,
+  SAMPLE_RUNS: 180,
   MAX_QUOTES_PER_POST: 32,
   MAX_FWD_BPS: 4_000,
   /** 20 USDC. */
   MIN_NOTIONAL: 20_000_000n,
   DEAD_SHARES: 1_000_000n,
   /** Lamports the checkpoint account takes into the rollup at `InitSingletons`. */
-  SPONSOR_LAMPORTS: 867_200n,
+  SPONSOR_LAMPORTS: 871_296n,
   PAUSE_DEPOSITS: 1,
   PAUSE_TRADING: 2,
   PAUSE_WITHDRAWALS: 4,

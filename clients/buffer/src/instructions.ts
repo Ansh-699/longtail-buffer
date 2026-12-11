@@ -7,7 +7,7 @@
  * rollup. With a validator set (rollup mode) the builders append the
  * delegation and commit accounts; without one (local mode) they do not.
  */
-import type { AccountMeta, Address, Instruction } from "@solana/kit";
+import type { AccountMeta, Address, Instruction, ReadonlyUint8Array } from "@solana/kit";
 import {
   ataPda,
   commitTail,
@@ -28,7 +28,7 @@ import {
 } from "rollup-kit-web";
 
 import { OPCODE } from "./constants.ts";
-import { sampleCrank, singletons, userPdas, type Singletons } from "./pda.ts";
+import { boardPda, sampleCrank, singletons, userPdas, type Singletons } from "./pda.ts";
 
 /** The fee and delay settings of `InitConfig` and `SetRoles`. */
 export interface Settings {
@@ -61,6 +61,12 @@ export class BufferProgram {
   /** The MagicBlock validator the program was initialised with; the zero address in local mode. */
   readonly validator: Address;
   readonly pdas: Singletons;
+  /**
+   * The board the builders name: `["board", nonce]` at the nonce the
+   * checkpoint account keeps. Set with `useBoard` once that is read; null
+   * until then, and every builder that reads the board throws.
+   */
+  board: Address | null = null;
 
   // Plain fields, not parameter properties: Node runs this file as it is
   // (type stripping) for the scripts.
@@ -77,6 +83,17 @@ export class BufferProgram {
 
   get rollup(): boolean {
     return this.validator !== ZERO_ADDRESS;
+  }
+
+  /** Names the board at `nonce` (`decodeCheckpoint(..).boardNonce`) in every builder from now on. */
+  async useBoard(nonce: ReadonlyUint8Array): Promise<Address> {
+    this.board = await boardPda(this.program, nonce);
+    return this.board;
+  }
+
+  private boardAccount(): Address {
+    if (!this.board) throw new Error("no board yet: read the checkpoint account's boardNonce and call useBoard");
+    return this.board;
   }
 
   user = (owner: Address) => userPdas(this.program, owner);
@@ -219,15 +236,24 @@ export class BufferProgram {
 
   // ---- the board (rollup; keeper and reporter)
 
-  initBoard(a: { keeper: Address }): Instruction {
+  /**
+   * Makes the board at `nonce` (a fresh `newNonce()` for every try: an
+   * address someone funded is refused with `AddressTaken`, see
+   * `withFreshNonce`) unless the board the checkpoint account names, at
+   * `current`, still exists. Pass `current` whenever the checkpoint keeps a
+   * nonce.
+   */
+  async initBoard(a: { keeper: Address; nonce: ReadonlyUint8Array; current?: ReadonlyUint8Array | null }): Promise<Instruction> {
     const p = this.pdas;
-    return this.ix(new Data(OPCODE.INIT_BOARD), [ws(a.keeper), r(p.config), w(p.checkpoint), w(p.board), r(SYSTEM_PROGRAM_ID), w(MAGIC_VAULT_ID), r(MAGIC_PROGRAM_ID)]);
+    const accounts = [ws(a.keeper), r(p.config), w(p.checkpoint), w(await boardPda(this.program, a.nonce)), r(SYSTEM_PROGRAM_ID), w(MAGIC_VAULT_ID), r(MAGIC_PROGRAM_ID)];
+    if (a.current && a.current.some((byte) => byte !== 0)) accounts.push(r(await boardPda(this.program, a.current)));
+    return this.ix(new Data(OPCODE.INIT_BOARD).raw(a.nonce), accounts);
   }
 
   /** `price` and `confidence` in micro-dollars, `volBps` and `fwdBps` annualised. */
   postPrice(a: { reporter: Address; asset: number; price: Int; confidence: Int; publishTime: Int; volBps: number; fwdBps: number }): Instruction {
     const data = new Data(OPCODE.POST_PRICE).u8(a.asset).i64(a.price).u64(a.confidence).i64(a.publishTime).u32(a.volBps).i32(a.fwdBps);
-    return this.ix(data, [rs(a.reporter), r(this.pdas.config), w(this.pdas.board)]);
+    return this.ix(data, [rs(a.reporter), r(this.pdas.config), r(this.pdas.checkpoint), w(this.boardAccount())]);
   }
 
   /** Up to 32 series; `caps` is one cap in bps per buffer tier, 0 = not on offer. */
@@ -239,12 +265,12 @@ export class BufferProgram {
       for (const cap of quote.caps) data.u16(cap);
     }
     const p = this.pdas;
-    return this.ix(data, [rs(a.reporter), r(p.config), r(p.series), w(p.board)]);
+    return this.ix(data, [rs(a.reporter), r(p.config), r(p.series), r(p.checkpoint), w(this.boardAccount())]);
   }
 
   postPoolMark(a: { reporter: Address; mark: Int }): Instruction {
     const p = this.pdas;
-    return this.ix(new Data(OPCODE.POST_POOL_MARK).u64(a.mark), [rs(a.reporter), r(p.config), r(p.pool), w(p.board)]);
+    return this.ix(new Data(OPCODE.POST_POOL_MARK).u64(a.mark), [rs(a.reporter), r(p.config), r(p.pool), r(p.checkpoint), w(this.boardAccount())]);
   }
 
   // ---- series (rollup)
@@ -252,28 +278,32 @@ export class BufferProgram {
   listSeries(a: { keeper: Address; slot: number; asset: number; expiry: Int; buyUntil: Int; maxCapBps: number; maxNotional: Int }): Instruction {
     const data = new Data(OPCODE.LIST_SERIES).u8(a.slot).u8(a.asset).i64(a.expiry).i64(a.buyUntil).u16(a.maxCapBps).u64(a.maxNotional);
     const p = this.pdas;
-    return this.ix(data, [rs(a.keeper), r(p.config), w(p.series), w(p.board)]);
+    return this.ix(data, [rs(a.keeper), r(p.config), w(p.series), r(p.checkpoint), w(this.boardAccount())]);
   }
 
   /** By anyone, and by the crank: adds the board price to the fixing. */
   sample(a: { slot: number }): Instruction {
-    return this.ix(new Data(OPCODE.SAMPLE).u8(a.slot), [w(this.pdas.series), w(this.pdas.board)]);
+    return this.ix(new Data(OPCODE.SAMPLE).u8(a.slot), [w(this.pdas.series), r(this.pdas.checkpoint), w(this.boardAccount())]);
   }
 
   finalize(a: { slot: number }): Instruction {
-    return this.ix(new Data(OPCODE.FINALIZE).u8(a.slot), [w(this.pdas.series), w(this.pdas.board)]);
+    return this.ix(new Data(OPCODE.FINALIZE).u8(a.slot), [w(this.pdas.series), r(this.pdas.checkpoint), w(this.boardAccount())]);
   }
 
-  /** Creates the Hydra crank that samples listing `seriesId` in `slot` every 10 s. */
-  async scheduleSample(a: { keeper: Address; slot: number; seriesId: number }): Promise<Instruction> {
+  /**
+   * Creates the Hydra crank that samples listing `seriesId` in `slot` every
+   * 10 s, at `nonce` (fresh for every try, as for `initBoard`); the series
+   * keeps it (`crankNonce`). One crank a listing.
+   */
+  async scheduleSample(a: { keeper: Address; slot: number; seriesId: number; nonce: ReadonlyUint8Array }): Promise<Instruction> {
     const p = this.pdas;
-    return this.ix(new Data(OPCODE.SCHEDULE_SAMPLE).u8(a.slot), [
+    return this.ix(new Data(OPCODE.SCHEDULE_SAMPLE).u8(a.slot).raw(a.nonce), [
       rs(a.keeper),
       r(p.config),
       w(p.checkpoint),
-      r(p.series),
-      r(p.board),
-      w(await sampleCrank(p.checkpoint, a.slot, a.seriesId)),
+      w(p.series),
+      r(this.boardAccount()),
+      w(await sampleCrank(p.checkpoint, a.slot, a.seriesId, a.nonce)),
       w(MAGIC_VAULT_ID),
       r(MAGIC_PROGRAM_ID),
       r(HYDRA_EPHEMERAL_PROGRAM_ID),
@@ -286,7 +316,7 @@ export class BufferProgram {
   private async trade(owner: Address): Promise<AccountMeta[]> {
     const u = await this.user(owner);
     const p = this.pdas;
-    return [w(u.user), r(u.receipt), r(u.ticket), w(p.pool), w(p.series), r(p.board), w(p.checkpoint)];
+    return [w(u.user), r(u.receipt), r(u.ticket), w(p.pool), w(p.series), r(this.boardAccount()), w(p.checkpoint)];
   }
 
   /** `tier` indexes `BUFFER_TIERS`; the buy is refused if the cap on the board is under `minCapBps`. */
@@ -317,7 +347,7 @@ export class BufferProgram {
   private async poolAccounts(owner: Address): Promise<AccountMeta[]> {
     const u = await this.user(owner);
     const p = this.pdas;
-    return [rs(owner), r(p.config), w(u.user), r(u.receipt), r(u.ticket), w(p.pool), r(p.board), w(p.checkpoint)];
+    return [rs(owner), r(p.config), w(u.user), r(u.receipt), r(u.ticket), w(p.pool), r(this.boardAccount()), w(p.checkpoint)];
   }
 
   async lpDeposit(a: { owner: Address; amount: Int }): Promise<Instruction> {

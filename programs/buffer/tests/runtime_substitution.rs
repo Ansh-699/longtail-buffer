@@ -81,12 +81,12 @@ fn allowed(world: &World, opcode: u8, slot: usize, by: &Address) -> bool {
         // Anyone may pay for an account; the system program is only used
         // to delegate.
         (OPEN_ACCOUNT, 0 | 6) => true,
-        // The board exists: only the keeper, the config and its address
-        // are read.
-        (INIT_BOARD, 2 | 4 | 5 | 6) => true,
-        // Local mode creates no crank: the sponsor, the crank, the vault
-        // and the two programs are not read.
-        (SCHEDULE_SAMPLE, 2 | 5 | 6 | 7 | 8) => true,
+        // The board exists: only the keeper, the config, the checkpoint
+        // account and the board it names are read, not the new address.
+        (INIT_BOARD, 3..=6) => true,
+        // Local mode creates no crank: the crank, the vault and the two
+        // programs are not read.
+        (SCHEDULE_SAMPLE, 5..=8) => true,
         // Only named in the payout action, which mainnet checks.
         (REQUEST_WITHDRAWAL, 7) => true,
         _ => false,

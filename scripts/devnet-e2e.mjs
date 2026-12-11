@@ -11,10 +11,11 @@
 // script is the reporter and the keeper). NOT YET RUN against a cluster:
 // there were no keys. The same sequence passes in LiteSVM
 // (programs/buffer/tests/runtime_rollup.rs and abi_fixtures.rs).
+import { newNonce } from "rollup-kit-web";
 import { accountBytes, banner, rpcFor, send } from "rollup-kit-web/scripts";
 
 import { CONSTANTS, decodeSeriesTable } from "../clients/buffer/src/index.ts";
-import { setup, signer, USDC } from "./common.mjs";
+import { atFreshNonce, setup, signer, storedBoardNonce, USDC } from "./common.mjs";
 
 const { o, program } = await setup({ amount: "200" });
 banner(o, `Buffer end to end on ${program.program}`);
@@ -35,6 +36,10 @@ await send(o, l1, "Deposit", [await program.deposit({ owner: user.address, amoun
 await wait(5); // the validator picks the delegation up
 
 // 2. Rollup: a price, a series that expires as soon as the program allows, a quote.
+// The board scripts/init.mjs made, at the nonce the checkpoint account keeps.
+const boardNonce = o.send ? await storedBoardNonce(er, program) : newNonce();
+if (!boardNonce) throw new Error("no board yet: run scripts/init.mjs first");
+await program.useBoard(boardNonce);
 const price = 150n * USDC;
 const post = () => program.postPrice({ reporter: reporter.address, asset: SOL, price, confidence: 0n, publishTime: now() - 1n, volBps: 8_000, fwdBps: 0 });
 await send(o, er, "PostPrice", [post()], reporter);
@@ -57,7 +62,7 @@ await send(o, er, "FillExit", [post(), await program.fillExit({ reporter: report
 // fresh program lists its first series as 1).
 const listed = o.send ? await accountBytes(er, program.pdas.series) : null;
 const seriesId = listed ? decodeSeriesTable(listed.data).series[slot].id : 1;
-await send(o, er, "ScheduleSample", [await program.scheduleSample({ keeper: keeper.address, slot, seriesId })], keeper);
+await atFreshNonce(o, er, "ScheduleSample", async (nonce) => [await program.scheduleSample({ keeper: keeper.address, slot, seriesId, nonce })], keeper);
 for (let i = 0; i < (o.send ? CONSTANTS.MIN_SAMPLES : 1); i++) {
   await wait(CONSTANTS.SAMPLE_SPACING);
   await send(o, er, `Sample ${i + 1}`, [post(), program.sample({ slot })], reporter).catch((error) => console.log(`  (sample skipped: ${String(error).split("\n")[0]})`));

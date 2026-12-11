@@ -32,6 +32,8 @@ let stranger: KeyPairSigner;
 
 beforeAll(async () => {
   program = await BufferProgram.at(PROGRAM, MINT, VALIDATOR);
+  // Any board will do: the relayer must refuse what touches it.
+  await program.useBoard(new Uint8Array(8).fill(1));
   [relayer, owner, stranger] = await Promise.all([generateKeyPairSigner(), generateKeyPairSigner(), generateKeyPairSigner()]);
 });
 

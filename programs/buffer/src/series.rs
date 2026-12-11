@@ -7,9 +7,7 @@
 
 use pinocchio::{cpi::Signer, error::ProgramError, AccountView, Address, ProgramResult};
 use rollup_kit::{
-    account::{load, now},
-    per::crank,
-    seeds, Error as KitError, Reader,
+    account::now, magicblock::read_nonce, per::crank, seeds, Error as KitError, Reader,
 };
 
 use crate::{checkpoint::load_checkpoint_mut, error::Error, opcode, state::*};
@@ -33,9 +31,9 @@ fn keeper_config<'a>(
     Ok(state)
 }
 
-/// 7 `ListSeries` (rollup; keeper): `[keeper (s), config, series (w), board
-/// (w)]`, data `slot u8, asset u8, expiry i64, buy_until i64, max_cap_bps
-/// u16, max_notional u64`.
+/// 7 `ListSeries` (rollup; keeper): `[keeper (s), config, series (w),
+/// checkpoint, board (w)]`, data `slot u8, asset u8, expiry i64, buy_until
+/// i64, max_cap_bps u16, max_notional u64`.
 ///
 /// The slot must be free, or hold a series nobody holds a position in that
 /// is finalised or past its `buy_until`. Buying ends no later than the
@@ -45,7 +43,7 @@ pub fn list_series(
     accounts: &[AccountView],
     data: &mut Reader,
 ) -> ProgramResult {
-    let [keeper, config, series, board, ..] = accounts else {
+    let [keeper, config, series, checkpoint, board, ..] = accounts else {
         return Err(ProgramError::NotEnoughAccountKeys);
     };
     let slot = data.u8()? as usize;
@@ -56,7 +54,7 @@ pub fn list_series(
     let max_notional = data.u64()?;
     let state = keeper_config(keeper, config, program_id)?;
     let table = load_series(series, program_id)?;
-    let board = load_board_mut(board, program_id)?;
+    let board = load_board_mut(board, &board_nonce(checkpoint, program_id)?, program_id)?;
     let now = now()?;
     let limits = state
         .assets
@@ -95,7 +93,8 @@ pub fn list_series(
         max_notional,
         positions: 0,
         _pad: [0; 4],
-        _reserved: [0; 16],
+        crank_nonce: [0; 8],
+        _reserved: [0; 8],
     };
     board.quotes[slot] = Quote::empty(table.next_id);
     Ok(())
@@ -115,9 +114,9 @@ fn unfixed(series: &Series, quote: &Quote) -> bool {
 /// due is skipped without an error.
 pub const SAMPLE_QUIET: u8 = 1;
 
-/// 14 `Sample` (rollup; anyone, and the crank): `[series (w), board (w)]`,
-/// data `slot u8`, then `SAMPLE_QUIET` from the crank. Adds the asset's
-/// board price to the fixing.
+/// 14 `Sample` (rollup; anyone, and the crank): `[series (w), checkpoint,
+/// board (w)]`, data `slot u8`, then `SAMPLE_QUIET` from the crank. Adds
+/// the asset's board price to the fixing.
 ///
 /// Allowed from the start of the fixing window; after expiry only while the
 /// fixing is short of its samples, and for a series never fixed only until
@@ -131,7 +130,7 @@ pub const SAMPLE_QUIET: u8 = 1;
 /// stale price, a closed series) ends without a change instead of failing.
 /// Anyone may send either form; neither samples what the other cannot.
 pub fn sample(program_id: &Address, accounts: &[AccountView], data: &mut Reader) -> ProgramResult {
-    let [series, board, ..] = accounts else {
+    let [series, checkpoint, board, ..] = accounts else {
         return Err(ProgramError::NotEnoughAccountKeys);
     };
     let slot = data.u8()? as usize;
@@ -144,7 +143,7 @@ pub fn sample(program_id: &Address, accounts: &[AccountView], data: &mut Reader)
         }
     };
     let table = load_series(series, program_id)?;
-    let board = load_board_mut(board, program_id)?;
+    let board = load_board_mut(board, &board_nonce(checkpoint, program_id)?, program_id)?;
     let listed = table
         .series
         .get_mut(slot)
@@ -187,8 +186,8 @@ pub fn sample(program_id: &Address, accounts: &[AccountView], data: &mut Reader)
     Ok(())
 }
 
-/// 15 `Finalize` (rollup; anyone): `[series (w), board (w)]`, data `slot
-/// u8`. At or after expiry: with enough samples the fixing is their average
+/// 15 `Finalize` (rollup; anyone): `[series (w), checkpoint, board (w)]`,
+/// data `slot u8`. At or after expiry: with enough samples the fixing is their average
 /// and the series is settled. Still short 24 hours after expiry, a series
 /// that was never fixed falls back: its positions get their notional back.
 pub fn finalize(
@@ -196,12 +195,12 @@ pub fn finalize(
     accounts: &[AccountView],
     data: &mut Reader,
 ) -> ProgramResult {
-    let [series, board, ..] = accounts else {
+    let [series, checkpoint, board, ..] = accounts else {
         return Err(ProgramError::NotEnoughAccountKeys);
     };
     let slot = data.u8()? as usize;
     let table = load_series(series, program_id)?;
-    let board = load_board_mut(board, program_id)?;
+    let board = load_board_mut(board, &board_nonce(checkpoint, program_id)?, program_id)?;
     let listed = table
         .series
         .get_mut(slot)
@@ -227,7 +226,9 @@ pub fn finalize(
     Ok(())
 }
 
-/// The seed of the crank that samples series `id` in `slot`.
+/// The seed of the crank that samples series `id` in `slot`, before
+/// `ScheduleSample` puts its nonce in the last 8 bytes
+/// (`crank::nonce_seed`).
 pub fn crank_seed(slot: u8, id: u32) -> [u8; 32] {
     let mut seed = [0u8; 32];
     seed[..13].copy_from_slice(b"buffer-sample");
@@ -237,14 +238,18 @@ pub fn crank_seed(slot: u8, id: u32) -> [u8; 32] {
 }
 
 /// 26 `ScheduleSample` (rollup; keeper): `[keeper (s), config, checkpoint
-/// (w), series, board, crank (w), magic_vault (w), magic_program,
-/// hydra_program]`, data `slot u8`.
+/// (w), series (w), board, crank (w), magic_vault (w), magic_program,
+/// hydra_program]`, data `slot u8, nonce [8]` (random, not all zeros).
 ///
 /// From a minute before the fixing window opens until expiry: creates a
 /// Hydra crank, sponsored by the checkpoint account, that sends `Sample`
 /// for the slot every 10 s, at most 180 times, the first 10 s after it is
-/// made. Nobody cancels it: it stops after its runs. In local mode only the
-/// checks run.
+/// made. Nobody cancels it: it stops after its runs. One crank a listing:
+/// the series keeps the nonce at the end of its seed, so its address cannot
+/// be known before this transaction runs (at a fixed seed anyone could
+/// block it for good by funding it on Solana first). An address that holds
+/// lamports is refused (`AddressTaken`): send again with a fresh nonce. In
+/// local mode the checks run and the nonce is kept; no crank is made.
 pub fn schedule_sample(
     program_id: &Address,
     accounts: &[AccountView],
@@ -256,12 +261,14 @@ pub fn schedule_sample(
         return Err(ProgramError::NotEnoughAccountKeys);
     };
     let slot = data.u8()?;
+    let nonce = read_nonce(data)?;
     let state = keeper_config(keeper, config, program_id)?;
-    let table = load::<SeriesTable, 1>(series, &[SERIES_SEED], program_id, false)?;
-    load_board(board, program_id)?;
+    let ckpt = load_checkpoint_mut(checkpoint, program_id)?;
+    let table = load_series(series, program_id)?;
+    load_board(board, &ckpt.board_nonce, program_id)?;
     let listed = table
         .series
-        .get(slot as usize)
+        .get_mut(slot as usize)
         .ok_or(Error::InvalidInstruction)?;
     if !matches!(listed.state, SERIES_OPEN | SERIES_SAMPLING) {
         return Err(Error::SeriesClosed.into());
@@ -270,14 +277,19 @@ pub fn schedule_sample(
     if now < listed.expiry - FIXING_WINDOW - SCHEDULE_LEAD || now >= listed.expiry {
         return Err(Error::OutsideWindow.into());
     }
+    if listed.crank_nonce != [0; 8] {
+        return Err(KitError::AlreadyInitialized.into());
+    }
+    listed.crank_nonce = nonce;
     if !state.rollup() {
         return Ok(());
     }
-    let ckpt = load_checkpoint_mut(checkpoint, program_id)?;
-    // Exactly what Hydra will send: `Sample` over the table and the board,
-    // in its quiet form. No signer, and neither the crank nor the cranker.
+    // Exactly what Hydra will send: `Sample` over the table, the checkpoint
+    // account and the board, in its quiet form. No signer, and neither the
+    // crank nor the cranker.
     let metas = [
         crank::SchedMeta::writable(series.address().to_bytes()),
+        crank::SchedMeta::readonly(checkpoint.address().to_bytes()),
         crank::SchedMeta::writable(board.address().to_bytes()),
     ];
     let bump = [ckpt.bump];
@@ -292,7 +304,7 @@ pub fn schedule_sample(
         magic_vault,
         magic_program,
         hydra_program,
-        crank_seed(slot, listed.id),
+        crank::nonce_seed(crank_seed(slot, listed.id), &nonce),
         checkpoint.address().to_bytes(),
         SAMPLE_INTERVAL_SLOTS,
         SAMPLE_RUNS,
@@ -322,7 +334,8 @@ mod tests {
             max_notional: 0,
             positions: 0,
             _pad: [0; 4],
-            _reserved: [0; 16],
+            crank_nonce: [0; 8],
+            _reserved: [0; 8],
         };
         let mut quote = Quote::EMPTY;
         assert!(unfixed(&series, &quote));
