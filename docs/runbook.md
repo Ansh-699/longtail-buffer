@@ -20,6 +20,15 @@ LOCAL_ROLLUP_CRANKER=1 ../rollup-kit/scripts/local-rollup.sh "$ID=target/e2e/buf
 LOCAL_ROLLUP_MINUTES=35 ../rollup-kit/scripts/local-rollup.sh "$ID=target/e2e/buffer.so@$AUTH" -- node scripts/local-e2e.mjs --program "$ID" --authority "$AUTH" --send --fixing
 ```
 
+bufferd itself (its keeper, reporter and quoter) on the same stack, the script only setting up and watching; bufferd reads CoinGecko, so give the launcher the key's environment:
+
+```sh
+cargo build -p bufferd
+(set -a; . <file with COINGECKO_PLAN and COINGECKO_API_KEY>; set +a
+ LOCAL_ROLLUP_MINUTES=5 ../rollup-kit/scripts/local-rollup.sh "$ID=target/e2e/buffer.so@$AUTH" -- \
+   node scripts/local-keeper.mjs --program "$ID" --authority "$AUTH" --bufferd "${CARGO_TARGET_DIR:-target}/debug/bufferd" --send)
+```
+
 Load the program with `@<authority>`: a program loaded as `<id>=<so>` has upgrades disabled, and `InitConfig` refuses everyone. Build into `target/e2e`, not `target/deploy`: the LiteSVM tests load `target/deploy/buffer.so` with the placeholder id.
 
 Disk: the rollup writes 8.1 GB before it starts and the local Solana validator's ledger then grows about 0.1 to 0.17 GB a minute. `local-rollup.sh` asks for 8.1 GB plus 0.17 GB for each of `LOCAL_ROLLUP_MINUTES` (default 2) plus a 300 MB floor, so a run over two minutes must say how long it is: the fixing run needs about 14.4 GB free. A watchdog stops a run whose free space falls under the floor (the launcher exits 74, which is a full disk, not a failed check); without it the rollup died with `No space left on device` part way through (10 Dec 2026). One run at a time on a machine: a second caller waits for the first.

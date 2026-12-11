@@ -120,7 +120,7 @@ Why those two bounds and not tighter (measured in `services/bufferd/src/quoter.r
 | `keeper` | listing, the fixing, settlement, checkpoints, payout retries | constructed account states |
 | `hedger` | the perp position that offsets the book, the rebalance band, the paper venue, what the pool is owed | constructed books and price paths |
 | `chain` | addresses, account reads, instruction encoders | the client fixtures, byte for byte |
-| `service` | the loops around all of it | compiles; never run against a cluster |
+| `service` | the loops around all of it | `scripts/local-keeper.mjs` on a local rollup: the top-up, the board, prices, a listing and its quote, checkpoints, payouts (11 Dec 2026); never on devnet |
 
 What M0 changed (see `06-m0-findings.md` in the design folder and `services/bufferd/src/risk.rs`):
 

@@ -22,7 +22,7 @@
 //   (set -a; . <file with COINGECKO_PLAN and COINGECKO_API_KEY>; set +a
 //    LOCAL_ROLLUP_MINUTES=5 ../rollup-kit/scripts/local-rollup.sh "$ID=target/e2e/buffer.so@target/e2e/authority.json" -- \
 //      node scripts/local-keeper.mjs --program "$ID" --authority target/e2e/authority.json \
-//      --bufferd "$CARGO_TARGET_DIR/debug/bufferd" --send)
+//      --bufferd "${CARGO_TARGET_DIR:-target}/debug/bufferd" --send)
 //
 // Without --send it prints the setup's instructions and exits. Run on 11 Dec
 // 2026: 15 of 15 (README, docs/cost.md).

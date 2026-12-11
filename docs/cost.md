@@ -41,6 +41,8 @@ So a new user costs the relayer roughly 0.01 SOL of refundable rent plus two tra
 | Rollup transactions | fee 0, confirmed in 1 to 150 ms; mainnet transactions 5,000 lamports a signature |
 | Hydra's crank | 10 Dec: fired every 200 slots (10.0 s), plus twice the moment it was created (the start slot 0 the kit then sent); three samples within 19 s of the window opening, with nobody else sending `Sample`. 11 Dec, with the kit's start slot: the first run 200 slots after the slot it was made in, then once an interval (below) |
 
+Two things only the rollup showed. Without the bound, each `RequestWithdrawal` was one of those 6,000-lamport commits, so one USDC asked for an atom at a time could cost the checkpoint account 6,000 SOL; now a user can make it pay for at most three commits a checkpoint period. And Hydra retries a failed crank run at once and parks the crank for good after 10 failures in a row: a crank created 30 s before its fixing window was parked before the window opened (`OutsideWindow`), with 0 samples. The crank now sends `Sample` in a form that skips quietly whatever is not due; with it, the crank sampled on its own and survived the runs after the price went stale.
+
 ## The whole fixing on a local rollup (11 Dec 2026)
 
 `scripts/local-e2e.mjs --fixing` takes a second position (100 USDC, 10% buffer, struck at 150) through its whole 30-minute fixing window on the same local stack: `Finalize`, `SettlePosition`, the checkpoint that carries the gain, and its payout on mainnet. **Local** only.
@@ -64,7 +66,16 @@ With `--crank` and the crank runner the script sends no `Sample`: it schedules t
 | What the checkpoint account spent from its top-up to the end | 235,152 lamports: the plain run's 226,032 and the crank's 9,120 of rent; its 180 runs cost nothing more |
 | Disk | the local Solana validator's ledger reached 4.7 GB in 32 minutes (about 150 MB a minute); free space fell to 1.95 GB at the lowest, from 14.9 GB at the start |
 
-Two things only the rollup showed. Without the bound, each `RequestWithdrawal` was one of those 6,000-lamport commits, so one USDC asked for an atom at a time could cost the checkpoint account 6,000 SOL; now a user can make it pay for at most three commits a checkpoint period. And Hydra retries a failed crank run at once and parks the crank for good after 10 failures in a row: a crank created 30 s before its fixing window was parked before the window opened (`OutsideWindow`), with 0 samples. The crank now sends `Sample` in a form that skips quietly whatever is not due; with it, the crank sampled on its own and survived the runs after the price went stale.
+## bufferd on a local rollup (11 Dec 2026)
+
+`scripts/local-keeper.mjs`: bufferd's keeper, reporter and quoter against the same local stack, with nothing else sending their instructions. **Local** only.
+
+| What | Measured |
+| --- | --- |
+| The keeper's top-up of the checkpoint account, which started at 2,314,880 lamports in the rollup (under the 0.05 SOL floor) | 250,000,000 lamports with feed-kit's delegated lamports transfer, in the rollup 754 ms after bufferd started (its first pass) |
+| The board | created by the keeper in the same pass; the reporter's first price 7.3 s later |
+| A listing | the keeper's next pass after a 12,000 USDC pool deposit: a 30-day SOL series with 250 USDC of room (a 48th of the pool's value, the risk limit); the quoter's caps on the board within seconds |
+| Withdrawals that wait for a checkpoint | paid on mainnet 19.3 s after the last request: the keeper's checkpoint on one pass, its payout pass on the next (passes are 10 s apart) |
 
 ## CoinGecko calls
 
