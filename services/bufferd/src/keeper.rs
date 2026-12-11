@@ -9,9 +9,9 @@
 //! * **The fixing.** A crank is scheduled a minute before each window; the
 //!   keeper samples itself when the crank is not, and finalises at expiry.
 //! * **Settlement.** Every position of a settled or fallen-back series.
-//! * **Checkpoints.** Hourly while accounts changed, at once when someone
-//!   is waiting for a payout the last checkpoint does not cover, and to the
-//!   end when one was left open.
+//! * **Checkpoints.** Hourly while accounts changed, five minutes after the
+//!   last at the soonest when someone is waiting for a payout the last
+//!   checkpoint does not cover, and to the end when one was left open.
 //! * **Payouts.** `PayWithdrawal` for anyone mainnet still owes: the
 //!   post-commit action is not atomic with its commit and may be dropped.
 //! * **The fee payer.** The checkpoint account pays every commit out of its
@@ -34,6 +34,13 @@ pub const LIST_AFTER: i64 = 300;
 pub const BUY_WINDOW: i64 = DAY;
 /// A checkpoint at least this often while accounts changed.
 pub const CHECKPOINT_EVERY: i64 = 3_600;
+/// A checkpoint brought forward for a waiting payout comes no sooner than
+/// this after the last one. Users decide when a payout waits (a second
+/// withdrawal request in a checkpoint period, free without a withdrawal
+/// fee), and each checkpoint has the fee payer commit the series table, the
+/// pool, the checkpoint account and every changed account: so at most 12 an
+/// hour brought forward, not one every pass.
+pub const CHECKPOINT_SOONEST: i64 = 300;
 /// The keeper samples when the crank has not for this long.
 pub const SAMPLE_OVERDUE: i64 = 2 * SAMPLE_SPACING;
 
@@ -289,7 +296,8 @@ pub fn checkpoint(now: i64, ckpt: &Checkpoint, users: &[UserState]) -> Vec<Actio
     let mut actions = vec![];
     if ckpt.in_progress == 0 {
         let due = now - ckpt.finished_at >= CHECKPOINT_EVERY;
-        let waiting = users.iter().any(waits_for_checkpoint);
+        let waiting =
+            now - ckpt.finished_at >= CHECKPOINT_SOONEST && users.iter().any(waits_for_checkpoint);
         if ckpt.dirty_users == 0 || !(due || waiting) {
             return actions;
         }
@@ -859,13 +867,16 @@ mod tests {
         state.ticket.requested_total = 150;
         state.receipt.paid_total = 100;
         assert!(waits_for_checkpoint(&state));
-        let actions = checkpoint(HOUR + 60, &ckpt, &[state]);
+        let actions = checkpoint(HOUR + CHECKPOINT_SOONEST, &ckpt, &[state]);
         assert_eq!(actions.first(), Some(&Action::BeginCheckpoint));
         assert_eq!(actions.last(), Some(&Action::FinishCheckpoint));
         // Fully payable from the record, or nothing asked: no hurry.
         state.ticket.requested_total = 100;
         assert!(!waits_for_checkpoint(&state));
-        assert_eq!(checkpoint(HOUR + 60, &ckpt, &[state]), vec![]);
+        assert_eq!(
+            checkpoint(HOUR + CHECKPOINT_SOONEST, &ckpt, &[state]),
+            vec![]
+        );
         // Unpaid, but the account did not change since its record: a
         // checkpoint would not help.
         let mut clean = state;
@@ -894,7 +905,38 @@ mod tests {
         state.ticket.requested_total = 300;
         assert!(waits_for_checkpoint(&state));
         assert_eq!(
-            checkpoint(HOUR + 60, &ckpt, &[state]),
+            checkpoint(HOUR + CHECKPOINT_SOONEST, &ckpt, &[state]),
+            vec![
+                Action::BeginCheckpoint,
+                Action::CheckpointUser { owner: [1; 32] },
+                Action::FinishCheckpoint
+            ]
+        );
+    }
+
+    /// Users decide when a payout waits: a second withdrawal request in a
+    /// checkpoint period is enough, one atom will do, and it costs nothing
+    /// without a withdrawal fee (`scripts/init.mjs` sets none). Brought
+    /// forward on every 10 s pass, one user's requests had the fee payer
+    /// commit the series table, the pool, the checkpoint account and every
+    /// changed account (and the user's own paid request) each pass: the
+    /// one-paid-commit-a-period bound, with a period as short as the pass.
+    #[test]
+    fn a_waiting_payout_brings_the_checkpoint_forward_no_sooner_than_five_minutes() {
+        let mut ckpt = zeroed::<Checkpoint>();
+        ckpt.finished_at = HOUR;
+        ckpt.dirty_users = 1;
+        let mut state = dirty(1);
+        state.user.flags |= USER_TICKET_AHEAD;
+        state.ticket.requested_total = 2;
+        state.receipt.paid_total = 1;
+        assert!(waits_for_checkpoint(&state));
+        // The next pass and every one for five minutes: nothing.
+        for after in [10, 20, 60, CHECKPOINT_SOONEST - 1] {
+            assert_eq!(checkpoint(HOUR + after, &ckpt, &[state]), vec![]);
+        }
+        assert_eq!(
+            checkpoint(HOUR + CHECKPOINT_SOONEST, &ckpt, &[state]),
             vec![
                 Action::BeginCheckpoint,
                 Action::CheckpointUser { owner: [1; 32] },

@@ -25,7 +25,7 @@ bufferd itself (its keeper, reporter and quoter) on the same stack, the script o
 ```sh
 cargo build -p bufferd
 (set -a; . <file with COINGECKO_PLAN and COINGECKO_API_KEY>; set +a
- LOCAL_ROLLUP_MINUTES=5 ../rollup-kit/scripts/local-rollup.sh "$ID=target/e2e/buffer.so@$AUTH" -- \
+ LOCAL_ROLLUP_MINUTES=10 ../rollup-kit/scripts/local-rollup.sh "$ID=target/e2e/buffer.so@$AUTH" -- \
    node scripts/local-keeper.mjs --program "$ID" --authority "$AUTH" --bufferd "${CARGO_TARGET_DIR:-target}/debug/bufferd" --send)
 ```
 

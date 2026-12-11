@@ -20,7 +20,7 @@
 //
 //   cargo build -p bufferd
 //   (set -a; . <file with COINGECKO_PLAN and COINGECKO_API_KEY>; set +a
-//    LOCAL_ROLLUP_MINUTES=5 ../rollup-kit/scripts/local-rollup.sh "$ID=target/e2e/buffer.so@target/e2e/authority.json" -- \
+//    LOCAL_ROLLUP_MINUTES=10 ../rollup-kit/scripts/local-rollup.sh "$ID=target/e2e/buffer.so@target/e2e/authority.json" -- \
 //      node scripts/local-keeper.mjs --program "$ID" --authority target/e2e/authority.json \
 //      --bufferd "${CARGO_TARGET_DIR:-target}/debug/bufferd" --send)
 //
@@ -238,7 +238,9 @@ check("the later requests wait for a checkpoint", (account?.flags & waiting) ===
 
 // ---- 7. Nothing more from this script: the keeper's checkpoint commits the
 // ticket, its payout pass pays the rest.
-const paid = await until("the keeper's payout", async () => (await tokenBalance(ata)) === deposit, 90_000);
+// bufferd brings a checkpoint forward no sooner than five minutes after the
+// last (CHECKPOINT_SOONEST), and the provider's checkpoint just ran.
+const paid = await until("the keeper's payout", async () => (await tokenBalance(ata)) === deposit, (300 + 90) * 1_000);
 check("the keeper's checkpoint carried the waiting requests and its payout pass paid them", !paid.timedOut, `${await tokenBalance(ata)} of ${deposit} atoms on L1, ${Date.now() - asked} ms after the last request`);
 const receipt = await read(l1, mine.receipt, decodeReceipt);
 const ticket = await read(l1, mine.ticket, decodeTicket);
