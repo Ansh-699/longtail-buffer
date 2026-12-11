@@ -415,6 +415,44 @@ fn the_board_is_an_ephemeral_account_sponsored_by_the_checkpoint() {
     assert_eq!(world.board_state().assets[SOL as usize].slot.value, PX);
 }
 
+/// Anyone can fund an address the rollup has not created an account at yet
+/// (about 0.001 SOL sent on Solana): the rollup then shows a system account
+/// there and the Magic program refuses to create over it (rollup-kit's
+/// Spike 4; the kit now refuses first, with `AddressTaken`). The board's
+/// address is fixed, so it is blocked for good.
+#[test]
+fn a_stranger_funding_the_boards_address_blocks_it_for_good() {
+    let Some(mut world) = world(Dlp::Mock) else {
+        return;
+    };
+    world.init_config(VALIDATOR).unwrap();
+    world.set_roles().unwrap();
+    world.set_asset(SOL, 1, 5_000, POOL).unwrap();
+    world.init_singletons().unwrap();
+    world.env.enter_rollup(&[checkpoint(), pool(), series()]);
+    world.env.squat(board());
+    for _ in 0..3 {
+        assert_err(world.init_board(), KitError::AddressTaken);
+    }
+}
+
+/// The same for the sample crank: its seed is the slot and the listing,
+/// both public before the window opens.
+#[test]
+fn a_stranger_funding_the_cranks_address_blocks_it_for_good() {
+    let Some((mut world, _lp, _alice)) = in_rollup(Dlp::Mock) else {
+        return;
+    };
+    let listed = world.series_at(0);
+    world
+        .env
+        .set_time(listed.expiry - FIXING_WINDOW - SCHEDULE_LEAD);
+    world.env.squat(sample_crank(0, listed.id));
+    for _ in 0..3 {
+        assert_err(world.schedule_sample(0), KitError::AddressTaken);
+    }
+}
+
 // ---- withdrawals
 
 fn withdrawal(dlp: Dlp) {
