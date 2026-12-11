@@ -13,6 +13,7 @@ import {
   commitTail,
   Data,
   delegationTail,
+  HYDRA_EPHEMERAL_PROGRAM_ID,
   instruction,
   MAGIC_PROGRAM_ID,
   MAGIC_VAULT_ID,
@@ -26,7 +27,7 @@ import {
   type Int,
 } from "rollup-kit-web";
 
-import { HYDRA_PROGRAM_ID, OPCODE } from "./constants.ts";
+import { OPCODE } from "./constants.ts";
 import { sampleCrank, singletons, userPdas, type Singletons } from "./pda.ts";
 
 /** The fee and delay settings of `InitConfig` and `SetRoles`. */
@@ -275,7 +276,7 @@ export class BufferProgram {
       w(await sampleCrank(p.checkpoint, a.slot, a.seriesId)),
       w(MAGIC_VAULT_ID),
       r(MAGIC_PROGRAM_ID),
-      r(HYDRA_PROGRAM_ID),
+      r(HYDRA_EPHEMERAL_PROGRAM_ID),
     ]);
   }
 

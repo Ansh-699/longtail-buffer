@@ -2,7 +2,6 @@
  * The program's opcodes and limits. `test/fixtures.test.ts` fails when any
  * of them differs from what the Rust program was built with.
  */
-import { address } from "@solana/kit";
 
 /** First byte of every instruction. */
 export const OPCODE = {
@@ -83,9 +82,6 @@ export const CONSTANTS = {
   /** The ticket holds withdrawals no commit carried yet: the next checkpoint commits it. */
   USER_TICKET_AHEAD: 2,
 } as const;
-
-/** MagicBlock's Hydra crank program in the rollup. */
-export const HYDRA_PROGRAM_ID = address("eHyd5BU8QffvHi4GnXwxrK4WpS7pM2x9UGKHBWii7mf");
 
 /** USDC atoms per USDC, and micro-dollars per dollar of price. */
 export const USDC = 1_000_000n;

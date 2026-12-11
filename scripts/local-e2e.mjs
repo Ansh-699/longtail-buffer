@@ -43,7 +43,7 @@
 // 14.4 GB free; the local validator's ledger grows about 150 MB a minute).
 import { writeFileSync } from "node:fs";
 import { generateKeyPairSigner, lamports } from "@solana/kit";
-import { actionEscrowPda, addressBytes, DELEGATION_PROGRAM_ID, topUp, topUpRentPoolPda, transferInstruction } from "rollup-kit-web";
+import { actionEscrowPda, addressBytes, DELEGATION_PROGRAM_ID, HYDRA_EPHEMERAL_PROGRAM_ID, topUp, topUpRentPoolPda, transferInstruction } from "rollup-kit-web";
 import { accountBytes, banner, CLUSTERS, createMint, customCode, loadSigner, mintTo, options, rpcFor, send } from "rollup-kit-web/scripts";
 
 import {
@@ -56,7 +56,6 @@ import {
   decodeSeriesTable,
   decodeTicket,
   decodeUser,
-  HYDRA_PROGRAM_ID,
   sampleCrank,
   USDC,
 } from "../clients/buffer/src/index.ts";
@@ -314,7 +313,7 @@ if (crank || fixing) {
     if (o.send) {
       const slotAfter = await er.getSlot().send();
       const account = await accountBytes(er, crankAddress);
-      check("the crank exists in the rollup, owned by Hydra", account?.owner === HYDRA_PROGRAM_ID, `${account?.data.length} bytes`);
+      check("the crank exists in the rollup, owned by Hydra", account?.owner === HYDRA_EPHEMERAL_PROGRAM_ID, `${account?.data.length} bytes`);
       // From slot 0 Hydra would run it once a slot until it caught up with the rollup's slot.
       const state = await crankState(crankAddress);
       crankStart = state?.next ?? 0n;

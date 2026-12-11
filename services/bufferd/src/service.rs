@@ -42,6 +42,9 @@ use crate::risk::{self, Product, PRODUCTS};
 
 /// Seconds between hedger passes.
 const HEDGE_EVERY_S: u64 = 60;
+/// `/healthz` answers 503 once no price post has landed for this long (or
+/// twice `POST_WHEN_AGE_S`, if that is longer).
+const MAX_SILENCE_S: u64 = 30;
 
 fn var(name: &str) -> Result<String> {
     std::env::var(name).map_err(|_| anyhow!("{name} is not set"))
@@ -771,12 +774,15 @@ pub async fn run() -> Result<()> {
     // One feed-kit reporter per asset: it posts every few seconds while the
     // source is fresh and stops, saying why, when it is not.
     let mut reporters = vec![];
+    let mut max_silence_s = MAX_SILENCE_S;
     for product in PRODUCTS {
         let config = ReporterConfig {
             // REST prices are seconds to a minute old when they arrive.
             source_max_age_s: var_or("SOURCE_MAX_AGE_S", 120)?,
             ..ReporterConfig::from_env(1e6, Caps::DEFAULT)?
         };
+        // At least twice the longest a reporter waits between posts.
+        max_silence_s = max_silence_s.max(2 * config.post_when_age_s);
         let offset =
             core::mem::offset_of!(Board, assets) + product.asset as usize * size_of::<AssetPrice>();
         let reporter = Arc::new(Reporter::new(
@@ -951,13 +957,16 @@ pub async fn run() -> Result<()> {
                 "log": *for_status.log.lock().expect("log lock"),
             })
         },
-        // Healthy while any asset's price post landed in the last 30 s.
+        // Healthy while any asset's price post landed in the last 30 s: the
+        // reporters post every 4 s (`POST_WHEN_AGE_S`) while their source is
+        // fresh.
         move || {
             landed
                 .iter()
                 .filter_map(|status| status.lock().expect("status lock").last_landed_at)
                 .max()
         },
+        max_silence_s,
     );
     eprintln!("bufferd: status on http://{bind}/status");
     tokio::select! {

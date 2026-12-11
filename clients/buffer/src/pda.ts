@@ -1,8 +1,6 @@
 /** The program's addresses. */
 import type { Address } from "@solana/kit";
-import { addressBytes, pda, programDataPda } from "rollup-kit-web";
-
-import { HYDRA_PROGRAM_ID } from "./constants.ts";
+import { addressBytes, crankPda, pda, programDataPda } from "rollup-kit-web";
 
 export interface Singletons {
   config: Address;
@@ -46,5 +44,4 @@ export function crankSeed(slot: number, seriesId: number): Uint8Array {
 }
 
 /** The Hydra crank `ScheduleSample` creates: `["crank", checkpoint, seed]` under Hydra. */
-export const sampleCrank = (checkpoint: Address, slot: number, seriesId: number) =>
-  pda(HYDRA_PROGRAM_ID, ["crank", addressBytes(checkpoint), crankSeed(slot, seriesId)]);
+export const sampleCrank = (checkpoint: Address, slot: number, seriesId: number) => crankPda(checkpoint, crankSeed(slot, seriesId));

@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { AccountRole, address, type AccountMeta, type Address, type Instruction } from "@solana/kit";
-import { ataPda, feeVaultPda, KIT_ERRORS } from "rollup-kit-web";
+import { ataPda, feeVaultPda, HYDRA_EPHEMERAL_PROGRAM_ID, KIT_ERRORS } from "rollup-kit-web";
 import { describe, expect, it } from "vitest";
 
 import * as buffer from "../src/index.ts";
@@ -45,7 +45,7 @@ describe("the client against the Rust fixtures", () => {
     expect(buffer.OPCODE).toEqual(fixture.opcodes);
     expect(plainValues(buffer.CONSTANTS)).toEqual(fixture.constants);
     expect(buffer.LAYOUTS).toEqual(fixture.layouts);
-    expect(buffer.HYDRA_PROGRAM_ID).toBe(pdas.hydraProgram);
+    expect(HYDRA_EPHEMERAL_PROGRAM_ID).toBe(pdas.hydraProgram);
   });
 
   it("derives every address the program derives", async () => {
