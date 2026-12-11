@@ -9,7 +9,7 @@ Browser (Privy embedded wallet)
    '-- rollup ----> User, Ticket, Pool, SeriesTable, Checkpoint  delegated, committed at checkpoints
                     Board: prices, volatility, caps, fixing      ephemeral, can never be committed
 bufferd (Rust): market -> reporter | quoter | keeper | hedger (paper venue) | /status
-Hydra crank: Sample every 10 s in each fixing window
+Hydra crank: a run every 5 s, a sample every 10 s, in each fixing window
 Magic Action: commit of a Ticket -> PayWithdrawal on Solana
 ```
 
@@ -22,12 +22,23 @@ Magic Action: commit of a Ticket -> PayWithdrawal on Solana
 | `Receipt` | `receipt`, owner | Solana | 96 | deposited and paid totals, who paid the rent |
 | `User` | `user`, owner | delegated | 512 | cash, checkpoint record, pool shares, redemption request, 8 inline positions |
 | `Ticket` | `ticket`, owner | delegated | 80 | total withdrawals asked for, and the checkpoint period of the last commit the checkpoint account paid for; committed by a user's first request of each period, and by the next checkpoint when later requests wait |
-| `Checkpoint` | `checkpoint` | delegated | 80 | checkpoint state; the program's fee payer and sponsor in the rollup |
+| `Checkpoint` | `checkpoint` | delegated | 80 | checkpoint state; the program's fee payer and sponsor in the rollup; the board's nonce |
 | `Pool` | `pool` | delegated | 160 | free cash, locked, escrow, least liability, shares, fees owed |
-| `SeriesTable` | `series` | delegated | 8,208 | 128 series: id, asset, state, cap limit, expiry, buy-until, open and largest notional, position count |
-| `Board` | `board` | ephemeral | 6,816 | per asset: price slot, volatility, drift; per series slot: three caps, quote time, fixing sum and count, settlement price; the pool's liability mark |
+| `SeriesTable` | `series` | delegated | 8,208 | 128 series: id, asset, state, cap limit, expiry, buy-until, open and largest notional, position count, its crank's nonce |
+| `Board` | `board`, nonce | ephemeral | 6,816 | per asset: price slot, volatility, drift; per series slot: three caps, quote time, fixing sum and count, settlement price; the pool's liability mark |
 
 One table instead of a hundred series accounts means one delegation and one commit, under the 10,240 byte limit. In local mode (validator all zeros) nothing is delegated, the board is an ordinary program account and nothing is committed, which is how LiteSVM runs every instruction.
+
+### Addresses nobody can block
+
+The rollup creates two kinds of account itself: the board (an ephemeral account) and each sample crank (Hydra's). Anyone can stop it creating an account whose address they can work out in advance: they send lamports to it on Solana (about 0.001 SOL), the rollup then shows a system account there, and the Magic program and Hydra refuse to create over it for as long as the lamports stay (rollup-kit's Spike 4). Until round 5 both addresses were known in advance (`["board"]`, and a crank seed of the slot and the listing id), and a LiteSVM test showed both blocked for good (0f67dad). Now, as rollup-kit prescribes:
+
+* `InitBoard` takes a nonce (8 random bytes; zeros refused), makes the board at `["board", nonce]`, and the checkpoint account keeps the nonce (`board_nonce`): the account that sponsors the board, which the same rollup transaction writes. Every instruction that reads the board takes the checkpoint account and derives the board from its nonce.
+* `ScheduleSample` takes a nonce; the crank's seed is `"buffer-sample", slot, id` with the nonce in its last 8 bytes, and the series keeps it (`crank_nonce`).
+* An address someone funded is refused with `AddressTaken` (0x6B0A) before anything is created, and the keeper (or a script) sends again at a fresh nonce. Once the account exists, funding its address changes nothing.
+* After a rollup restart that drops the board, the checkpoint account still names it; `InitBoard` then makes a new one at a fresh nonce (the old one is public). While the board it names exists, `InitBoard` does nothing.
+
+What it costs: 8 bytes of instruction data in each creating call; one more account (the checkpoint, read-only) in `PostPrice`, `PostQuotes`, `PostPoolMark`, `ListSeries`, `Sample` and `Finalize`, and so 33 more bytes in the crank (258, was 225); the bump search over the new seeds when the board and the crank are made.
 
 ## Instructions
 
@@ -37,7 +48,7 @@ One table instead of a hundred series accounts means one delegation and one comm
 | 3 | InitSingletons | Solana | admin | creates and delegates Checkpoint, Pool, SeriesTable; the checkpoint takes 867,200 lamports along for the board and the cranks |
 | 4 | OpenAccount | Solana | payer, owner | creates Receipt, User, Ticket; delegates the last two; a relayer can pay |
 | 5 | Deposit | Solana | owner | USDC to the vault; raises the receipt. The rollup credits it lazily |
-| 6 | InitBoard | rollup | keeper | creates the ephemeral board, sponsored by the checkpoint account; does nothing if it exists |
+| 6 | InitBoard | rollup | keeper | creates the ephemeral board at a nonce, sponsored by the checkpoint account, which keeps the nonce; does nothing while the board it names exists |
 | 7 | ListSeries | rollup | keeper | into a free slot, or one nobody holds that is finalised or past buying |
 | 8 | PostPrice | rollup | reporter | rollup-kit's `check_post`: positive, confidence under 1%, newer, at most 0.5% plus 0.1% a second |
 | 9 | PostQuotes | rollup | reporter | up to 32 series, each cap at most the series' limit |
@@ -52,7 +63,7 @@ One table instead of a hundred series accounts means one delegation and one comm
 | 21, 22, 23 | BeginCheckpoint, CheckpointUser, FinishCheckpoint | rollup | keeper, anyone, keeper | below |
 | 24 | RequestWithdrawal | rollup | owner | debits cash, raises the ticket; a user's first request of a checkpoint period commits it with op 25 as its action, later ones that period flag the account so the next checkpoint commits it |
 | 25 | PayWithdrawal | Solana | anyone | pays `min(ticket, checkpoint cap) - paid` to the owner's own token account; idempotent |
-| 26 | ScheduleSample | rollup | keeper | a Hydra crank: `Sample(slot, SAMPLE_QUIET)` every 200 slots, 180 runs, the first 200 slots after it is made (from slot 0 Hydra would run it once a slot to catch up and spend every run before the window). Its authority is the checkpoint account; nothing cancels it |
+| 26 | ScheduleSample | rollup | keeper | a Hydra crank at a nonce the series keeps, one a listing: `Sample(slot, SAMPLE_QUIET)` every 100 slots (5 s of 50 ms slots, half the sample spacing, so a run skipped as too soon is followed within 5 s), 744 runs, enough to reach expiry from a minute before the window on slots twice as fast as 50 ms; the first run 100 slots after it is made (from slot 0 Hydra would run it once a slot to catch up and spend every run before the window). Its authority is the checkpoint account; nothing cancels it |
 | 27, 28 | CollectFees, Donate | rollup | admin, owner | fees to the treasury's account; cash to the pool for no shares |
 | 29, 30 | ReleaseAccount, CloseAccount | rollup, Solana | owner | commit and undelegate an empty account; close it and return the rent |
 
@@ -117,7 +128,7 @@ Why those two bounds and not tighter (measured in `services/bufferd/src/quoter.r
 | `risk` | which buffers are sold and how much may be open per asset, from the M0 backtest numbers | the table itself |
 | `market` | the price reading (cross-checked when an on-chain source is configured), the board's volatility, funding drift | synthetic closes, a hand-written `/derivatives` sample |
 | `quoter` | caps for the tiers on offer, exit fills inside the program's own ceiling, the pool mark | the pricing crate |
-| `keeper` | listing, the fixing, settlement, checkpoints, payout retries | constructed account states |
+| `keeper` | listing, the fixing, settlement, checkpoints, payout retries (only ones that can land: none while withdrawals are paused or to a token account that is closed or frozen, which would fail and cost a fee every pass) | constructed account states, and a keeper pass against a JSON-RPC stand-in |
 | `hedger` | the perp position that offsets the book, the rebalance band, the paper venue, what the pool is owed | constructed books and price paths |
 | `chain` | addresses, account reads, instruction encoders | the client fixtures, byte for byte |
 | `service` | the loops around all of it | `scripts/local-keeper.mjs` on a local rollup: the top-up, the board, prices, a listing and its quote, checkpoints, payouts (11 Dec 2026); never on devnet |
@@ -132,6 +143,7 @@ What M0 changed (see `06-m0-findings.md` in the design folder and `services/buff
 ## Where this differs from the design file
 
 * `Config` is 640 bytes (a treasury key and reserved space), not 512; the board is 6,816 bytes with `fix_sum` as `u64` and a `series_id` per entry.
+* The board is at `["board", nonce]`, not `["board"]`, and the crank's seed ends with a nonce (above).
 * The pool's liability mark lives on the board, not in the pool: it is derived from market data and must not be committed.
 * `SetAsset` is its own opcode (31).
 * The fixing needs no legacy `ScheduleTask`: the crank is Hydra, through the official crate.

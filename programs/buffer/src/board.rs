@@ -104,9 +104,10 @@ pub fn init_board(
 
 /// 8 `PostPrice` (rollup; reporter): `[reporter (s), config, checkpoint,
 /// board (w)]`, data `asset u8, price i64, confidence u64, publish_time
-/// i64, vol_bps u32, fwd_bps i32`. The price passes rollup-kit's `check_post`: positive,
-/// confidence at most 1%, newer than the last post, at most 2 s ahead of
-/// the clock, and moved at most 0.5% plus 0.1% a second (10% at most).
+/// i64, vol_bps u32, fwd_bps i32`. The price passes rollup-kit's
+/// `check_post`: positive, confidence at most 1%, newer than the last post,
+/// at most 2 s ahead of the clock, and moved at most 0.5% plus 0.1% a
+/// second (10% at most).
 pub fn post_price(
     program_id: &Address,
     accounts: &[AccountView],

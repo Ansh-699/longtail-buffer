@@ -201,9 +201,10 @@ pub fn sample(program_id: &Address, accounts: &[AccountView], data: &mut Reader)
 }
 
 /// 15 `Finalize` (rollup; anyone): `[series (w), checkpoint, board (w)]`,
-/// data `slot u8`. At or after expiry: with enough samples the fixing is their average
-/// and the series is settled. Still short 24 hours after expiry, a series
-/// that was never fixed falls back: its positions get their notional back.
+/// data `slot u8`. At or after expiry: with enough samples the fixing is
+/// their average and the series is settled. Still short 24 hours after
+/// expiry, a series that was never fixed falls back: its positions get
+/// their notional back.
 pub fn finalize(
     program_id: &Address,
     accounts: &[AccountView],
@@ -258,12 +259,13 @@ pub fn crank_seed(slot: u8, id: u32) -> [u8; 32] {
 /// From a minute before the fixing window opens until expiry: creates a
 /// Hydra crank, sponsored by the checkpoint account, that sends `Sample`
 /// for the slot every `SAMPLE_INTERVAL_SLOTS` (5 s of 50 ms slots),
-/// `SAMPLE_RUNS` times, the first one interval after it is made. Nobody cancels it: it stops after its runs. One crank a listing:
-/// the series keeps the nonce at the end of its seed, so its address cannot
-/// be known before this transaction runs (at a fixed seed anyone could
-/// block it for good by funding it on Solana first). An address that holds
-/// lamports is refused (`AddressTaken`): send again with a fresh nonce. In
-/// local mode the checks run and the nonce is kept; no crank is made.
+/// `SAMPLE_RUNS` times, the first one interval after it is made. Nobody
+/// cancels it: it stops after its runs. One crank a listing: the series
+/// keeps the nonce at the end of its seed, so its address cannot be known
+/// before this transaction runs (at a fixed seed anyone could block it for
+/// good by funding it on Solana first). An address that holds lamports is
+/// refused (`AddressTaken`): send again with a fresh nonce. In local mode
+/// the checks run and the nonce is kept; no crank is made.
 pub fn schedule_sample(
     program_id: &Address,
     accounts: &[AccountView],
