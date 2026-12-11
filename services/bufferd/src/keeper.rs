@@ -261,7 +261,9 @@ pub fn settlements(table: &SeriesTable, board: &Board, users: &[UserState]) -> V
 }
 
 /// Whether mainnet owes `state` more than its committed record lets it pay:
-/// a payout that waits for the next checkpoint.
+/// a payout that waits for the next checkpoint. Requests after the first of
+/// a checkpoint period (`USER_TICKET_AHEAD`) always do: they raised only the
+/// rollup's ticket, which `state.ticket` is, and mainnet pays from its own.
 pub fn waits_for_checkpoint(state: &UserState) -> bool {
     let unpaid = state
         .ticket
@@ -271,7 +273,8 @@ pub fn waits_for_checkpoint(state: &UserState) -> bool {
         .committed
         .as_ref()
         .map_or(0, |record| payable(record, &state.ticket, &state.receipt));
-    unpaid > payable_now && state.user.flags & USER_DIRTY != 0
+    (unpaid > payable_now || state.user.flags & USER_TICKET_AHEAD != 0)
+        && state.user.flags & USER_DIRTY != 0
 }
 
 /// The checkpoint to run now, start to finish, if any.
@@ -869,6 +872,35 @@ mod tests {
         clean.ticket.requested_total = 150;
         clean.user.flags = 0;
         assert!(!waits_for_checkpoint(&clean));
+    }
+
+    /// Only a user's first withdrawal request of a checkpoint period commits
+    /// the ticket; later ones raise the rollup's ticket and flag the account
+    /// `USER_TICKET_AHEAD`, and mainnet, whose ticket still shows the first,
+    /// pays them once a checkpoint commits it. Here all of it is cash mainnet
+    /// vouches for (a deposit since the record), so the record's limit is no
+    /// shortfall: the keeper read the rollup's ticket as mainnet's and left
+    /// them waiting for the hourly checkpoint.
+    #[test]
+    fn requests_waiting_for_their_ticket_bring_the_checkpoint_forward() {
+        let mut ckpt = zeroed::<Checkpoint>();
+        ckpt.finished_at = HOUR;
+        ckpt.dirty_users = 1;
+        let mut state = dirty(1);
+        state.user.flags |= USER_TICKET_AHEAD;
+        state.receipt.deposited_total = 300;
+        // The first request (100), paid by its action; 200 more asked since.
+        state.receipt.paid_total = 100;
+        state.ticket.requested_total = 300;
+        assert!(waits_for_checkpoint(&state));
+        assert_eq!(
+            checkpoint(HOUR + 60, &ckpt, &[state]),
+            vec![
+                Action::BeginCheckpoint,
+                Action::CheckpointUser { owner: [1; 32] },
+                Action::FinishCheckpoint
+            ]
+        );
     }
 
     #[test]
