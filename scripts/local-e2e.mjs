@@ -46,11 +46,15 @@
 //
 // Without --send it prints every instruction it would send and exits.
 //
-// Run on a local rollup (ephemeral-validator 2.0.3) on 11 Dec 2026: plain
-// 30 of 30, `--crank` 36 of 36, `--fixing` 33 of 33 and `--fixing --crank`
-// 39 of 39; what they measured is in docs/cost.md. `--fixing` runs about 33
-// minutes: give the launcher LOCAL_ROLLUP_MINUTES=35 (it then asks for about
-// 14.4 GB free; the local validator's ledger grows about 150 MB a minute).
+// Run on a local rollup (ephemeral-validator 2.0.3) on 11 Dec 2026, round
+// 4's program: plain 30 of 30, `--crank` 36 of 36, `--fixing` 33 of 33 and
+// `--fixing --crank` 39 of 39. Round 5 (f31c4dd, the nonces and the 100-slot
+// crank): plain 31 of 31, `--crank` 38 of 38, `--crank --squat` 41 of 41;
+// the fixing modes were refused by the launcher's disk guard (12.7 GB free
+// of the 14.34 it asks). What they measured is in docs/cost.md. `--fixing`
+// runs about 33 minutes: give the launcher LOCAL_ROLLUP_MINUTES=35 (it then
+// asks for about 14.4 GB free; the local validator's ledger grows about 150
+// MB a minute).
 import { writeFileSync } from "node:fs";
 import { generateKeyPairSigner, lamports } from "@solana/kit";
 import {
