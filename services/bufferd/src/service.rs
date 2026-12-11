@@ -190,7 +190,7 @@ async fn load(program: &Program, l1: &Rpc, er: &Rpc, owners: &[Pubkey]) -> Resul
     let rollup_keys: Vec<Pubkey> = addresses.iter().flat_map(|a| [a.user, a.ticket]).collect();
     let mut mainnet_keys: Vec<Pubkey> = addresses
         .iter()
-        .flat_map(|a| [a.receipt, a.user, a.ticket])
+        .flat_map(|a| [a.receipt, a.user, a.ticket, a.token])
         .collect();
     mainnet_keys.push(program.checkpoint);
     let rollup = accounts(er, &rollup_keys).await?;
@@ -203,11 +203,12 @@ async fn load(program: &Program, l1: &Rpc, er: &Rpc, owners: &[Pubkey]) -> Resul
     let (mut users, mut committed) = (vec![], vec![]);
     for (index, _) in owners.iter().enumerate() {
         let get = |list: &[Option<Vec<u8>>], at: usize| list.get(at).cloned().flatten();
-        let Some(receipt) = get(&mainnet, index * 3).and_then(|d| read::<Receipt>(&d).ok()) else {
+        let Some(receipt) = get(&mainnet, index * 4).and_then(|d| read::<Receipt>(&d).ok()) else {
             continue;
         };
-        let l1_user = get(&mainnet, index * 3 + 1).and_then(|d| read::<User>(&d).ok());
-        let l1_ticket = get(&mainnet, index * 3 + 2).and_then(|d| read::<Ticket>(&d).ok());
+        let l1_user = get(&mainnet, index * 4 + 1).and_then(|d| read::<User>(&d).ok());
+        let l1_ticket = get(&mainnet, index * 4 + 2).and_then(|d| read::<Ticket>(&d).ok());
+        let receivable = keeper::receivable(get(&mainnet, index * 4 + 3).as_deref());
         let er_user = get(&rollup, index * 2).and_then(|d| read::<User>(&d).ok());
         let er_ticket = get(&rollup, index * 2 + 1).and_then(|d| read::<Ticket>(&d).ok());
         if let (Some(user), Some(ticket)) = (er_user, er_ticket) {
@@ -216,6 +217,7 @@ async fn load(program: &Program, l1: &Rpc, er: &Rpc, owners: &[Pubkey]) -> Resul
                 receipt,
                 ticket,
                 committed: l1_user,
+                receivable,
             });
         }
         if let (Some(user), Some(ticket)) = (l1_user, l1_ticket) {
@@ -224,6 +226,7 @@ async fn load(program: &Program, l1: &Rpc, er: &Rpc, owners: &[Pubkey]) -> Resul
                 receipt,
                 ticket,
                 committed: Some(user),
+                receivable,
             });
         }
     }
@@ -600,7 +603,7 @@ async fn keeper_pass(
     actions.extend(keeper::settlements(&chain.table, board, &chain.users));
     actions.extend(keeper::checkpoint(now, &chain.checkpoint, &chain.users));
     if let Some(committed) = &chain.committed_checkpoint {
-        actions.extend(keeper::payouts(committed, &chain.committed));
+        actions.extend(keeper::payouts(&chain.config, committed, &chain.committed));
     }
     for action in actions {
         let (rpc, ix) = match &action {
@@ -1100,6 +1103,136 @@ mod tests {
         );
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         (url, state)
+    }
+
+    /// Account bytes of a layout: the struct as it lies in memory.
+    fn bytes_of<T: Copy>(value: &T) -> Vec<u8> {
+        // SAFETY: the layouts are `repr(C)` integers and byte arrays.
+        unsafe { std::slice::from_raw_parts((value as *const T).cast::<u8>(), size_of::<T>()) }
+            .to_vec()
+    }
+
+    fn zeroed<T: rollup_kit::account::Layout>() -> T {
+        // SAFETY: layouts are plain integers and byte arrays.
+        let mut value: T = unsafe { core::mem::zeroed() };
+        let bytes = (&mut value as *mut T).cast::<u8>();
+        // SAFETY: every layout starts with `disc [8], version u8`.
+        unsafe {
+            std::ptr::copy_nonoverlapping(T::DISC.as_ptr(), bytes, 8);
+            *bytes.add(8) = T::VERSION;
+        }
+        value
+    }
+
+    /// A JSON-RPC endpoint playing the rollup and mainnet at once from a
+    /// map of accounts (anything else does not exist), counting sends.
+    async fn ledger(accounts: HashMap<Pubkey, Vec<u8>>) -> (String, Arc<Mutex<u64>>) {
+        let sends = Arc::new(Mutex::new(0));
+        let counted = sends.clone();
+        let accounts = Arc::new(accounts);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let app = axum::Router::new().route(
+            "/",
+            axum::routing::post(move |axum::Json(call): axum::Json<Value>| {
+                let (accounts, sends) = (accounts.clone(), counted.clone());
+                async move {
+                    let result = match call["method"].as_str().unwrap() {
+                        "getMultipleAccounts" => {
+                            let value: Vec<Value> = call["params"][0]
+                                .as_array()
+                                .unwrap()
+                                .iter()
+                                .map(|key| {
+                                    let key = pubkey(key.as_str().unwrap()).unwrap();
+                                    accounts.get(&key).map_or(Value::Null, |data| {
+                                        json!({ "data": [B64.encode(data), "base64"] })
+                                    })
+                                })
+                                .collect();
+                            json!({ "value": value })
+                        }
+                        "getLatestBlockhash" => json!({ "value": { "blockhash": b58(&[9; 32]), "lastValidBlockHeight": 1 } }),
+                        "sendTransaction" => {
+                            *sends.lock().unwrap() += 1;
+                            json!("signature")
+                        }
+                        other => panic!("unexpected {other}"),
+                    };
+                    axum::Json(json!({ "jsonrpc": "2.0", "id": 1, "result": result }))
+                }
+            }),
+        );
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        (url, sends)
+    }
+
+    /// The round-4 review's suspicion: `payouts` plans `PayWithdrawal` for
+    /// everyone mainnet owes, every 10 s pass, and feed-kit sends with
+    /// `skipPreflight`, so a payout that cannot land still lands as a failed
+    /// transaction and costs the keeper its fee each pass. Here the owner
+    /// is owed 100 USDC and vouched for by a complete checkpoint, but closed
+    /// their USDC token account (`PayWithdrawal` pays only there), or
+    /// withdrawals are paused.
+    #[tokio::test]
+    async fn a_payout_that_cannot_land_is_not_sent() {
+        let program = Program::new([7; 32], [8; 32], [9; 32]);
+        let owner: Pubkey = [1; 32];
+        let nonce = [5; 8];
+        let mut config = zeroed::<Config>();
+        config.validator = [9; 32];
+        let mut checkpoint = zeroed::<Checkpoint>();
+        checkpoint.complete_id = 1;
+        checkpoint.board_nonce = nonce;
+        let mut user = zeroed::<User>();
+        user.owner = owner;
+        user.ckpt_id = 1;
+        user.ckpt_limit = 100 * 1_000_000;
+        let mut ticket = zeroed::<Ticket>();
+        ticket.owner = owner;
+        ticket.requested_total = 100 * 1_000_000;
+        let mut receipt = zeroed::<Receipt>();
+        receipt.owner = owner;
+        receipt.deposited_total = 100 * 1_000_000;
+        let addresses = program.user(&owner);
+        let mut accounts: HashMap<Pubkey, Vec<u8>> = HashMap::from([
+            (program.config, bytes_of(&config)),
+            (program.checkpoint, bytes_of(&checkpoint)),
+            (program.pool, bytes_of(&zeroed::<Pool>())),
+            (program.series, bytes_of(&zeroed::<SeriesTable>())),
+            (program.board_at(&nonce), bytes_of(&zeroed::<Board>())),
+            (addresses.user, bytes_of(&user)),
+            (addresses.ticket, bytes_of(&ticket)),
+            (addresses.receipt, bytes_of(&receipt)),
+        ]);
+        let pass = |accounts: HashMap<Pubkey, Vec<u8>>| async move {
+            let (url, sends) = ledger(accounts).await;
+            let rpc = Rpc::new(&url).unwrap();
+            let key = Keypair::from_seed(&[2; 32]);
+            for _ in 0..3 {
+                keeper_pass(&Shared::default(), &program, &rpc, &rpc, &key, &[owner])
+                    .await
+                    .unwrap();
+            }
+            let sent = *sends.lock().unwrap();
+            sent
+        };
+        assert_eq!(pass(accounts.clone()).await, 0, "no token account");
+        // A token account frozen by the mint's freeze authority (state 2).
+        let mut token = vec![0u8; 165];
+        token[108] = 2;
+        accounts.insert(addresses.token, token.clone());
+        assert_eq!(pass(accounts.clone()).await, 0, "a frozen token account");
+        // Withdrawals paused, the token account fine.
+        token[108] = 1;
+        accounts.insert(addresses.token, token);
+        let mut paused = config;
+        paused.pause = PAUSE_WITHDRAWALS;
+        let mut halted = accounts.clone();
+        halted.insert(program.config, bytes_of(&paused));
+        assert_eq!(pass(halted).await, 0, "withdrawals paused");
+        // The same payout that can land is sent, once a pass.
+        assert_eq!(pass(accounts).await, 3, "it can land");
     }
 
     /// The keeper passes every 10 s. A top-up the rollup does not show yet

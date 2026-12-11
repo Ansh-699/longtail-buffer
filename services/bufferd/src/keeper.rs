@@ -87,6 +87,15 @@ pub struct UserState {
     pub receipt: Receipt,
     pub ticket: Ticket,
     pub committed: Option<User>,
+    /// The owner's USDC token account, the only one `PayWithdrawal` pays
+    /// to, can take a payout: it exists and is not frozen.
+    pub receivable: bool,
+}
+
+/// Whether the bytes of a USDC token account (SPL Token, 165 bytes, its
+/// state at byte 108) can take a transfer: initialised and not frozen.
+pub fn receivable(token_account: Option<&[u8]>) -> bool {
+    token_account.is_some_and(|data| data.len() >= 165 && data[108] == 1)
 }
 
 /// The 16:00 UTC at or before `now`.
@@ -350,15 +359,27 @@ pub fn top_up(payer: u64, keeper: u64, min: u64, amount: u64) -> TopUp {
 }
 
 /// Payouts mainnet can make now. `committed_checkpoint` is mainnet's copy
-/// of the checkpoint account.
-pub fn payouts(committed_checkpoint: &Checkpoint, users: &[UserState]) -> Vec<Action> {
+/// of the checkpoint account. Nothing while withdrawals are paused, and
+/// nothing to an owner whose token account cannot take it: such a payout
+/// can never land, and one sent anyway lands as a failed transaction whose
+/// fee the keeper pays, every pass (the round-4 review). The owner gets it
+/// on the pass after they open their token account again.
+pub fn payouts(
+    config: &Config,
+    committed_checkpoint: &Checkpoint,
+    users: &[UserState],
+) -> Vec<Action> {
+    if config.pause & PAUSE_WITHDRAWALS != 0 {
+        return vec![];
+    }
     users
         .iter()
         .filter(|state| {
-            state.committed.as_ref().is_some_and(|record| {
-                record.ckpt_id <= committed_checkpoint.complete_id
-                    && payable(record, &state.ticket, &state.receipt) > 0
-            })
+            state.receivable
+                && state.committed.as_ref().is_some_and(|record| {
+                    record.ckpt_id <= committed_checkpoint.complete_id
+                        && payable(record, &state.ticket, &state.receipt) > 0
+                })
         })
         .map(|state| Action::Pay {
             owner: state.user.owner,
@@ -768,6 +789,7 @@ mod tests {
             receipt: zeroed(),
             ticket: zeroed(),
             committed: Some(user),
+            receivable: true,
         }
     }
 
@@ -983,27 +1005,41 @@ mod tests {
         record.ckpt_limit = 300;
         owed.committed = Some(record);
         let pay = vec![Action::Pay { owner: [1; 32] }];
-        assert_eq!(payouts(&ckpt, &[owed, user(2)]), pay);
+        assert_eq!(payouts(&config(), &ckpt, &[owed, user(2)]), pay);
         // Paid in full: nothing to send.
         let mut paid = owed;
         paid.receipt.paid_total = 300;
-        assert_eq!(payouts(&ckpt, &[paid]), vec![]);
+        assert_eq!(payouts(&config(), &ckpt, &[paid]), vec![]);
         // The record is ahead of the last complete checkpoint: mainnet
         // would refuse, so the keeper waits.
         let mut ahead = owed;
         ahead.committed.as_mut().unwrap().ckpt_id = 11;
-        assert_eq!(payouts(&ckpt, &[ahead]), vec![]);
+        assert_eq!(payouts(&config(), &ckpt, &[ahead]), vec![]);
         // No committed copy read: nothing to go on.
         let mut unknown = owed;
         unknown.committed = None;
-        assert_eq!(payouts(&ckpt, &[unknown]), vec![]);
+        assert_eq!(payouts(&config(), &ckpt, &[unknown]), vec![]);
         // A deposit made after the record is payable without a checkpoint.
         let mut fresh = user(3);
         fresh.receipt.deposited_total = 80;
         fresh.ticket.requested_total = 80;
         assert_eq!(
-            payouts(&ckpt, &[fresh]),
+            payouts(&config(), &ckpt, &[fresh]),
             vec![Action::Pay { owner: [3; 32] }]
         );
+        // Not one that cannot land: no token account to pay to (or a frozen
+        // one), or withdrawals paused.
+        let mut closed = owed;
+        closed.receivable = false;
+        assert_eq!(payouts(&config(), &ckpt, &[closed]), vec![]);
+        let mut paused = config();
+        paused.pause = PAUSE_WITHDRAWALS;
+        assert_eq!(payouts(&paused, &ckpt, &[owed]), vec![]);
+        let mut token = [0u8; 165];
+        assert!(!receivable(None) && !receivable(Some(&[])) && !receivable(Some(&token)));
+        token[108] = 1;
+        assert!(receivable(Some(&token)));
+        token[108] = 2;
+        assert!(!receivable(Some(&token)), "frozen");
     }
 }

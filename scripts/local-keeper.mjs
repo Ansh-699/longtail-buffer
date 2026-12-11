@@ -11,7 +11,11 @@
 // quoter quotes it (both need a volatility from CoinGecko's market_chart and
 // pool capital); a user's withdrawals, the first committed with its payout
 // action and the rest waiting for a checkpoint to commit their ticket, are
-// carried by the keeper's checkpoint and paid by its payout pass.
+// carried by the keeper's checkpoint and paid by its payout pass. And a
+// second user, who closed his USDC token account after depositing and then
+// asked for his money back, costs the keeper nothing: a PayWithdrawal to an
+// account that does not exist can never land, and one sent anyway lands as
+// a failed transaction whose fee the keeper pays.
 //
 // bufferd reads CoinGecko, so its environment needs COINGECKO_PLAN and
 // COINGECKO_API_KEY: the script will not start it on the keyless API, and
@@ -30,8 +34,8 @@ import { spawn } from "node:child_process";
 import { getRandomValues } from "node:crypto";
 import { writeFileSync } from "node:fs";
 import { createKeyPairSignerFromPrivateKeyBytes, generateKeyPairSigner, getAddressEncoder, lamports } from "@solana/kit";
-import { topUpRentPoolPda, transferInstruction } from "rollup-kit-web";
-import { accountBytes, banner, CLUSTERS, createMint, customCode, loadSigner, mintTo, options, rpcFor, send } from "rollup-kit-web/scripts";
+import { instruction, rs, TOKEN_PROGRAM_ID, topUpRentPoolPda, transferInstruction, w } from "rollup-kit-web";
+import { accountBytes, banner, CLUSTERS, createMint, customCode, fetchTx, loadSigner, mintTo, options, rpcFor, send } from "rollup-kit-web/scripts";
 
 import { BufferProgram, CONSTANTS, decodeBoard, decodeCheckpoint, decodeReceipt, decodeSeriesTable, decodeTicket, decodeUser, USDC } from "../clients/buffer/src/index.ts";
 
@@ -89,11 +93,11 @@ async function serviceKey() {
 
 // ---- wallets: fresh but the admin, the program's upgrade authority. The
 // keeper and the reporter are bufferd's.
-const [user, lp] = await Promise.all([generateKeyPairSigner(), generateKeyPairSigner()]);
+const [user, lp, dave] = await Promise.all([generateKeyPairSigner(), generateKeyPairSigner(), generateKeyPairSigner()]);
 const [keeper, reporter] = await Promise.all([serviceKey(), serviceKey()]);
 const admin = o.send ? await loadSigner(o.authority) : await generateKeyPairSigner();
 if (o.send) {
-  for (const wallet of [admin, keeper.signer, reporter.signer, user, lp]) {
+  for (const wallet of [admin, keeper.signer, reporter.signer, user, lp, dave]) {
     const signature = await l1.requestAirdrop(wallet.address, lamports(10_000_000_000n)).send();
     await until("an airdrop", async () => (await l1.getSignatureStatuses([signature]).send()).value[0]?.confirmationStatus);
   }
@@ -108,11 +112,13 @@ const ata = await program.token(user.address);
 // of the fee payer, and two funded accounts.
 const deposit = 300n * USDC;
 const lpCash = 20_000n * USDC;
+const daveCash = 50n * USDC;
 /** bufferd lists a series only if the pool has room for at least 200 USDC of it: on SOL about a 48th of its value. */
 const poolCapital = 12_000n * USDC;
 if (o.send) {
   await mintTo(o, l1, admin, mint, user.address, deposit);
   await mintTo(o, l1, admin, mint, lp.address, lpCash);
+  await mintTo(o, l1, admin, mint, dave.address, daveCash);
 }
 const settings = { protocolFeeBps: 10, exitSpreadBps: 50, utilMaxBps: 8_000, withdrawFee: 0n, redeemDelayS: 60 };
 await step("InitConfig (rollup mode)", l1, [program.initConfig({ admin: admin.address, settings })], admin);
@@ -126,10 +132,14 @@ await step("SetAsset SOL", l1, [program.setAsset({ admin: admin.address, asset: 
 await step("InitSingletons (delegates checkpoint, pool, series)", l1, [await program.initSingletons({ admin: admin.address })], admin);
 // A fresh local validator's shared rent pool is empty (devnet's is not).
 await step("Fund the local rent pool", l1, [transferInstruction(admin.address, await topUpRentPoolPda(), 50_000_000)], admin);
-for (const [who, amount] of [[user, deposit], [lp, lpCash]]) {
-  await step(`OpenAccount ${who === user ? "user" : "provider"}`, l1, [await program.openAccount({ payer: who.address, owner: who.address })], who);
+for (const [who, amount, name] of [[user, deposit, "user"], [lp, lpCash, "provider"], [dave, daveCash, "dave"]]) {
+  await step(`OpenAccount ${name}`, l1, [await program.openAccount({ payer: who.address, owner: who.address })], who);
   await step(`Deposit ${amount / USDC} USDC`, l1, [await program.deposit({ owner: who.address, amount })], who);
 }
+// Dave closes his now empty USDC token account (SPL Token CloseAccount, 9),
+// the only account PayWithdrawal pays to.
+const daveToken = await program.token(dave.address);
+await step("dave closes his USDC token account", l1, [instruction(TOKEN_PROGRAM_ID, new Uint8Array([9]), [w(daveToken), w(dave.address), rs(dave.address)])], dave);
 if (!o.send) {
   console.log("dry run complete: nothing was sent, bufferd not started");
   process.exit(0);
@@ -178,6 +188,18 @@ const alive = () => exited === null;
 const topped = await until("the keeper's top-up", async () => alive() && (await lamportsOn(er, p.checkpoint)) >= PAYER_MIN_LAMPORTS, 60_000);
 check("the keeper topped the fee payer up from mainnet", !topped.timedOut, `${await lamportsOn(er, p.checkpoint)} lamports in the rollup, ${topped.ms} ms after bufferd started`);
 
+/** Sends `who`'s withdrawal request, again while a checkpoint is open (the app says "try again"). */
+async function request(label, amount, who = user) {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await step(label, er, [await program.requestWithdrawal({ owner: who.address, amount })], who);
+    } catch (error) {
+      if (customCode(error) !== CHECKPOINT_IN_PROGRESS || attempt >= 40) throw error;
+      await wait(250);
+    }
+  }
+}
+
 // ---- 4. The board, at the nonce the checkpoint account keeps, and its prices.
 const board = await until(
   "the board",
@@ -190,6 +212,11 @@ const board = await until(
 check("the keeper created the ephemeral board at a nonce the checkpoint account keeps", !board.timedOut && (await accountBytes(l1, program.board)) === null, `${program.board}, ${board.ms} ms after the top-up`);
 const priced = await until("a SOL price", async () => (await read(er, program.board, decodeBoard))?.assets[SOL].price > 0n, 90_000);
 check("the reporter posted a SOL price to the board", !priced.timedOut, `${priced.ms} ms after the board`);
+
+// Dave asks for his 50 USDC: the first request of the period commits with
+// its payout action, which cannot pay him. From here on mainnet owes him.
+await request(`RequestWithdrawal ${daveCash} atoms (dave, no token account)`, daveCash, dave);
+const daveAsked = Date.now();
 
 // ---- 5. Pool capital, so the keeper can list; the quoter then quotes.
 await step(`LpDeposit ${poolCapital / USDC}`, er, [await program.lpDeposit({ owner: lp.address, amount: poolCapital })], lp);
@@ -220,17 +247,6 @@ if (listing.value) {
 // deposit made the account dirty, and none has run yet) is let land first.
 const first = await until("the keeper's first checkpoint on L1", async () => (await read(l1, p.checkpoint, decodeCheckpoint))?.completeId >= 1n, 60_000);
 check("the keeper ran a checkpoint for the provider's deposit", !first.timedOut, `${first.ms} ms`);
-/** Sends a rollup request, again while a checkpoint is open (the app says "try again"). */
-async function request(label, amount) {
-  for (let attempt = 0; ; attempt++) {
-    try {
-      return await step(label, er, [await program.requestWithdrawal({ owner: user.address, amount })], user);
-    } catch (error) {
-      if (customCode(error) !== CHECKPOINT_IN_PROGRESS || attempt >= 40) throw error;
-      await wait(250);
-    }
-  }
-}
 const firstAsk = 100n * USDC;
 await request(`RequestWithdrawal ${firstAsk} atoms (first of the period: commit + action)`, firstAsk);
 const actionPaid = await until("the action's payout", async () => (await tokenBalance(ata)) === firstAsk, 30_000);
@@ -252,9 +268,25 @@ check("the keeper's checkpoint carried the waiting requests and its payout pass 
 const receipt = await read(l1, mine.receipt, decodeReceipt);
 const ticket = await read(l1, mine.ticket, decodeTicket);
 check("L1's ticket and receipt agree with what was paid", ticket?.requestedTotal === deposit && receipt?.paidTotal === deposit, `ticket ${ticket?.requestedTotal}, paid ${receipt?.paidTotal}`);
-check("the vault holds exactly what is still owed", (await tokenBalance(p.vault)) === lpCash, `${await tokenBalance(p.vault)} of ${lpCash}`);
+check("the vault holds exactly what is still owed: the provider's, and dave's", (await tokenBalance(p.vault)) === lpCash + daveCash, `${await tokenBalance(p.vault)} of ${lpCash + daveCash}`);
 
-// ---- 8. What bufferd says about itself.
+// ---- 8. Dave: the keeper may not pay a fee every pass for his payout.
+const daveReceipt = (await program.user(dave.address)).receipt;
+let [failedByKeeper, feesByKeeper] = [0, 0n];
+for (const x of (await l1.getSignaturesForAddress(daveReceipt, { limit: 1000 }).send()).filter((x) => x.err)) {
+  const tx = await fetchTx(l1, x.signature);
+  if (tx?.transaction.message.accountKeys[0] === keeper.signer.address) {
+    failedByKeeper += 1;
+    feesByKeeper += BigInt(tx.meta.fee);
+  }
+}
+check(
+  "the keeper sent no PayWithdrawal for an owner whose token account is gone",
+  failedByKeeper === 0 && (await tokenBalance(daveToken)) === null,
+  `${failedByKeeper} failed transactions of the keeper's, ${feesByKeeper} lamports in fees, over the ${Math.round((Date.now() - daveAsked) / 1000)} s since dave asked`,
+);
+
+// ---- 9. What bufferd says about itself.
 const status = await fetch(`${http}/status`)
   .then((r) => r.json())
   .catch(() => null);
