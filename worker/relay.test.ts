@@ -36,9 +36,9 @@ beforeAll(async () => {
 });
 
 /** A transaction paid by `payer`, signed by `signers`, as the browser sends it to the relayer. */
-async function wire(payer: Address, instructions: Instruction[], signers: KeyPairSigner[]): Promise<Uint8Array> {
+async function wire(payer: Address, instructions: Instruction[], signers: KeyPairSigner[], version: 0 | 1 = 0): Promise<Uint8Array> {
   const message = pipe(
-    createTransactionMessage({ version: 0 }),
+    createTransactionMessage({ version }),
     (m) => setTransactionMessageFeePayer(payer, m),
     (m) => setTransactionMessageLifetimeUsingBlockhash({ blockhash: blockhash("11111111111111111111111111111111"), lastValidBlockHeight: 1n }, m),
     (m) => appendTransactionMessageInstructions(instructions, m),
@@ -75,6 +75,13 @@ describe("what the relayer pays for", () => {
     const forged = await wire(relayer.address, [deposit], [owner]);
     forged.set(new Uint8Array(await crypto.subtle.sign("Ed25519", stranger.keyPair.privateKey, new Uint8Array(8))), 1 + 64);
     expect(await reason(forged)).toMatch(/not signed/);
+  });
+
+  it("refuses a version 1 transaction, whose message carries no instruction list to check", async () => {
+    // @solana/kit 8 builds and decodes them; the kit's decodeRelayRequest refuses them.
+    const open = await program.openAccount({ payer: relayer.address, owner: owner.address });
+    expect(await check(await wire(relayer.address, [open], [owner], 0))).toEqual({ ok: true, kind: "open" });
+    expect(await reason(await wire(relayer.address, [open], [owner], 1))).toMatch(/not a transaction/);
   });
 
   it("refuses another wallet's account", async () => {
