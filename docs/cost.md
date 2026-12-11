@@ -45,7 +45,7 @@ Two things only the rollup showed. Without the bound, each `RequestWithdrawal` w
 
 ## The whole fixing on a local rollup (11 Dec 2026)
 
-`scripts/local-e2e.mjs --fixing` takes a second position (100 USDC, 10% buffer, struck at 150) through its whole 30-minute fixing window on the same local stack: `Finalize`, `SettlePosition`, the checkpoint that carries the gain, and its payout on mainnet. **Local** only.
+Round 4's program: the board at its old fixed address and the crank every 200 slots, 180 runs, 225 bytes. `scripts/local-e2e.mjs --fixing` takes a second position (100 USDC, 10% buffer, struck at 150) through its whole 30-minute fixing window on the same local stack: `Finalize`, `SettlePosition`, the checkpoint that carries the gain, and its payout on mainnet. **Local** only.
 
 | What | Measured |
 | --- | --- |
