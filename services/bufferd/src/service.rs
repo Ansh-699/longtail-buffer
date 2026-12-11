@@ -28,6 +28,7 @@ use feed_kit::{
     rpc::Rpc,
     solana::{b58, pubkey, sign_transaction, Instruction, Keypair, Pubkey},
     status,
+    topup::IN_FLIGHT,
 };
 use rollup_kit::reference::Caps;
 use serde_json::{json, Value};
@@ -78,6 +79,9 @@ struct Shared {
     quotes: Mutex<Value>,
     /// The fee payer's rollup balance and its last top-up.
     payer: Mutex<Value>,
+    /// When the last top-up was sent and the rollup balance then: in
+    /// flight until the balance rises above it, or for `IN_FLIGHT`.
+    payer_sent: Mutex<Option<(u64, u64)>>,
 }
 
 impl Shared {
@@ -487,8 +491,16 @@ async fn payer_pass(
     } else {
         0
     };
+    // A top-up the rollup does not show yet may still be landing: another
+    // now would pay twice (feed-kit's TopUp waits the same way).
+    let landing = shared
+        .payer_sent
+        .lock()
+        .expect("payer lock")
+        .is_some_and(|(at, before)| held <= before && now_s() < at + IN_FLIGHT.as_secs());
     match keeper::top_up(held, keeper, min, amount) {
-        keeper::TopUp::Enough => {}
+        keeper::TopUp::Enough => *shared.payer_sent.lock().expect("payer lock") = None,
+        keeper::TopUp::Send(_) if landing => {}
         keeper::TopUp::Send(lamports) => {
             // The salt names a one-shot transfer account: never reuse one.
             let nanos = std::time::SystemTime::now()
@@ -504,6 +516,7 @@ async fn payer_pass(
                 &salt,
             )?;
             let signature = send(l1, key, ix).await.context("the fee payer's top-up")?;
+            *shared.payer_sent.lock().expect("payer lock") = Some((now_s(), held));
             shared.note(format!(
                 "keeper: topped up the fee payer by {lamports} lamports ({held} held) {signature}"
             ));
@@ -950,5 +963,80 @@ pub async fn run() -> Result<()> {
     tokio::select! {
         served = status::serve(bind.parse().context("HTTP_BIND")?, router) => served,
         _ = tokio::signal::ctrl_c() => Ok(()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A JSON-RPC endpoint playing the rollup and mainnet at once: the fee
+    /// payer's balance is `state.0`, the keeper is rich, and sends are
+    /// counted in `state.1`.
+    type State = Arc<Mutex<(u64, u64)>>;
+    async fn chain(payer: Pubkey) -> (String, State) {
+        let state: State = Arc::new(Mutex::new((0, 0)));
+        let shared = state.clone();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let app = axum::Router::new().route(
+            "/",
+            axum::routing::post(move |axum::Json(call): axum::Json<Value>| {
+                let state = shared.clone();
+                async move {
+                    let mut s = state.lock().unwrap();
+                    let result = match call["method"].as_str().unwrap() {
+                        "getBalance" if call["params"][0] == b58(&payer) => json!({ "value": s.0 }),
+                        "getBalance" => json!({ "value": 10_000_000_000u64 }),
+                        "getLatestBlockhash" => json!({ "value": { "blockhash": b58(&[9; 32]), "lastValidBlockHeight": 1 } }),
+                        "sendTransaction" => {
+                            s.1 += 1;
+                            json!(format!("signature-{}", s.1))
+                        }
+                        other => panic!("unexpected {other}"),
+                    };
+                    axum::Json(json!({ "jsonrpc": "2.0", "id": 1, "result": result }))
+                }
+            }),
+        );
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        (url, state)
+    }
+
+    /// The keeper passes every 10 s. A top-up the rollup does not show yet
+    /// may still be landing (on the local rollup one took 754 ms; nothing
+    /// bounds it on a cluster), and another sent meanwhile pays twice: the
+    /// keeper's SOL goes into the fee payer 0.25 SOL a pass until its
+    /// reserve stops it.
+    #[tokio::test]
+    async fn a_top_up_still_landing_is_not_sent_again() {
+        let program = Program::new([7; 32], [8; 32], [9; 32]);
+        let (url, state) = chain(program.checkpoint).await;
+        let rpc = Rpc::new(&url).unwrap();
+        let key = Keypair::from_seed(&[1; 32]);
+        let shared = Shared::default();
+        let limits = (keeper::PAYER_MIN_LAMPORTS, keeper::PAYER_TOPUP_LAMPORTS);
+        let set = |balance: u64| state.lock().unwrap().0 = balance;
+        let sends = || state.lock().unwrap().1;
+
+        // Low: one top-up. The next passes, before it shows: no second one.
+        set(1_000);
+        for _ in 0..3 {
+            payer_pass(&shared, &program, &rpc, &rpc, &key, limits)
+                .await
+                .unwrap();
+        }
+        assert_eq!(sends(), 1);
+        // It landed: nothing to send. Spent down to the floor again later:
+        // the next one goes.
+        set(keeper::PAYER_TOPUP_LAMPORTS);
+        payer_pass(&shared, &program, &rpc, &rpc, &key, limits)
+            .await
+            .unwrap();
+        set(1_000);
+        payer_pass(&shared, &program, &rpc, &rpc, &key, limits)
+            .await
+            .unwrap();
+        assert_eq!(sends(), 2);
     }
 }

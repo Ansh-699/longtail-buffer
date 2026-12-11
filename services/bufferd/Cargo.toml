@@ -20,3 +20,7 @@ reqwest = { version = "0.12", default-features = false, features = ["json", "rus
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "time", "sync", "signal", "net"] }
+
+[dev-dependencies]
+# A JSON-RPC stand-in for the fee payer's top-up test; feed-kit's version.
+axum = "0.8"
