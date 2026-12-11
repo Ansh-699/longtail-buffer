@@ -61,8 +61,8 @@ export const CONSTANTS = {
   REDEEM_WINDOW: 86_400,
   SCHEDULE_LEAD: 60,
   /** Rollup slots between two runs of the sample crank, and how many runs it has. */
-  SAMPLE_INTERVAL_SLOTS: 200,
-  SAMPLE_RUNS: 180,
+  SAMPLE_INTERVAL_SLOTS: 100,
+  SAMPLE_RUNS: 744,
   MAX_QUOTES_PER_POST: 32,
   MAX_FWD_BPS: 4_000,
   /** 20 USDC. */

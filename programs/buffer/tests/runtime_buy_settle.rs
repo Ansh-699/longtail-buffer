@@ -894,6 +894,48 @@ fn samples_are_taken_in_the_window_ten_seconds_apart_at_a_fresh_price() {
     assert_err(world.quote(0, CAPS), Error::SeriesClosed);
 }
 
+/// Hydra runs the sample crank every `SAMPLE_INTERVAL_SLOTS` rollup slots,
+/// `SAMPLE_RUNS` times, the first one interval after the keeper schedules
+/// it a minute before the window. A slot is 50 ms only nominally (Hydra
+/// measured 44 ms on the local rollup, 11 Dec 2026), and `Sample` counts
+/// whole seconds of the clock since the last sample. At any slot time from
+/// 25 to 100 ms the crank alone must fix the series by expiry. The reporter
+/// keeps the price fresh and nobody else samples.
+#[test]
+fn the_crank_alone_fixes_the_series_by_expiry_at_any_slot_time() {
+    let mut short = vec![];
+    for slot_ms in [25, 40, 44, 45, 48, 50, 55, 60, 75, 100] {
+        let (mut world, _alice, expiry) = setup();
+        let scheduled_ms = (expiry - FIXING_WINDOW - SCHEDULE_LEAD) * 1_000;
+        let mut posted = 0;
+        for run in 1..=SAMPLE_RUNS as i64 {
+            let now = (scheduled_ms + run * SAMPLE_INTERVAL_SLOTS as i64 * slot_ms) / 1_000;
+            if now >= expiry {
+                break;
+            }
+            world.env.set_time(now);
+            // A post every 4 s, as the reporter.
+            if now - posted >= 4 {
+                world.post_now(SOL, PX).unwrap();
+                posted = now;
+            }
+            let ix = world.env.ix(
+                vec![SAMPLE, 0, SAMPLE_QUIET],
+                vec![w(series()), r(checkpoint()), w(board())],
+            );
+            world
+                .env
+                .send_payer(ix)
+                .expect("the crank's Sample never fails");
+        }
+        let taken = world.quote_at(0).fix_n;
+        if taken < MIN_SAMPLES {
+            short.push(format!("{slot_ms} ms slots: {taken} samples by expiry"));
+        }
+    }
+    assert!(short.is_empty(), "{short:#?}");
+}
+
 /// The crank's form of `Sample` (`SAMPLE_QUIET` after the slot): Hydra
 /// retries a failed run at once and parks the crank after 10 failures in a
 /// row, which on a local rollup ended a crank before its window opened. In

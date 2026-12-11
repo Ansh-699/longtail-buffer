@@ -12,12 +12,26 @@ use rollup_kit::{
 
 use crate::{checkpoint::load_checkpoint_mut, error::Error, opcode, state::*};
 
-/// Rollup slots between two samples: 10 s of 50 ms slots.
-pub const SAMPLE_INTERVAL_SLOTS: u64 = 200;
-/// Runs a sample crank is created with: every sample the window has room for.
-pub const SAMPLE_RUNS: u64 = (FIXING_WINDOW / SAMPLE_SPACING) as u64;
+/// Rollup slots between two runs of the sample crank: 5 s of 50 ms slots,
+/// half the spacing `Sample` asks for. At an interval equal to the spacing
+/// (200 slots until round 5) a run that came a little early, on slots
+/// faster than 50 ms (Hydra measured 44 ms on the local rollup), was
+/// skipped and only the next one sampled, so the crank sampled every other
+/// run; on slower slots the spacing stretched with them. Either way a
+/// window could end short of its 108 samples (85 to 105 at 25 to 48 ms
+/// and 90 at 100 ms, `runtime_buy_settle`). At half the spacing a sample
+/// comes within one run of being due.
+pub const SAMPLE_INTERVAL_SLOTS: u64 = 100;
 /// A crank may be scheduled this long before its fixing window opens.
 pub const SCHEDULE_LEAD: i64 = 60;
+/// The shortest slot the crank's runs are counted for, in ms: half the
+/// nominal 50 ms.
+const FASTEST_SLOT_MS: u64 = 25;
+/// Runs a sample crank is created with: enough to reach expiry from a
+/// minute before the window opens even on slots twice as fast as 50 ms.
+/// Runs left after the fixing skip quietly.
+pub const SAMPLE_RUNS: u64 =
+    (SCHEDULE_LEAD + FIXING_WINDOW) as u64 * 1_000 / (SAMPLE_INTERVAL_SLOTS * FASTEST_SLOT_MS);
 
 fn keeper_config<'a>(
     keeper: &AccountView,
@@ -243,8 +257,8 @@ pub fn crank_seed(slot: u8, id: u32) -> [u8; 32] {
 ///
 /// From a minute before the fixing window opens until expiry: creates a
 /// Hydra crank, sponsored by the checkpoint account, that sends `Sample`
-/// for the slot every 10 s, at most 180 times, the first 10 s after it is
-/// made. Nobody cancels it: it stops after its runs. One crank a listing:
+/// for the slot every `SAMPLE_INTERVAL_SLOTS` (5 s of 50 ms slots),
+/// `SAMPLE_RUNS` times, the first one interval after it is made. Nobody cancels it: it stops after its runs. One crank a listing:
 /// the series keeps the nonce at the end of its seed, so its address cannot
 /// be known before this transaction runs (at a fixed seed anyone could
 /// block it for good by funding it on Solana first). An address that holds
@@ -380,6 +394,6 @@ mod tests {
         assert_eq!(seed[18..], [0; 14]);
         assert_ne!(crank_seed(3, 1), crank_seed(4, 1));
         assert_ne!(crank_seed(3, 1), crank_seed(3, 2));
-        assert_eq!(SAMPLE_RUNS, 180);
+        assert_eq!((SAMPLE_INTERVAL_SLOTS, SAMPLE_RUNS), (100, 744));
     }
 }
