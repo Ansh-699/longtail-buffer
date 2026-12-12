@@ -403,8 +403,8 @@ mod tests {
 
     fn config() -> Config {
         let mut config = zeroed::<Config>();
-        for asset in 0..2 {
-            config.assets[asset] = AssetConfig {
+        for asset in &mut config.assets[..2] {
+            *asset = AssetConfig {
                 enabled: 1,
                 settle_source: 0,
                 max_cap_bps: 3_000,
@@ -632,9 +632,9 @@ mod tests {
     fn slots_are_reused_only_when_the_program_allows_it() {
         let mut table = zeroed::<SeriesTable>();
         let now = HOUR;
-        for slot in 0..MAX_SERIES {
-            table.series[slot] = series(slot as u32 + 1, 0, SERIES_OPEN, now + 10 * DAY);
-            table.series[slot].buy_until = now + DAY;
+        for (slot, entry) in table.series.iter_mut().enumerate() {
+            *entry = series(slot as u32 + 1, 0, SERIES_OPEN, now + 10 * DAY);
+            entry.buy_until = now + DAY;
         }
         assert_eq!(free_slot(&table, now, &[]), None);
         // Held: never. Settled or fallen back with nobody in it: yes.
