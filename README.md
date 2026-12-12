@@ -1,5 +1,7 @@
 # Buffer
 
+[Try Buffer](https://buffer.ansht.in) with practice balances. Simulate settlement, provide liquidity and check the pool accounting in the same tab. [Cloudflare build and verification](deploy/cloudflare/README.md)
+
 Buy SOL or bitcoin and the first part of any fall is not yours for 30 days. The upside is capped instead of charging a fee.
 
 A Buffer position is a cash-settled agreement in USDC. Losses inside the buffer are absorbed; gains are paid up to a cap that is quoted live and fixed when you buy. The other side is a pool funded by liquidity providers, which sets aside each position's largest possible gain the moment it opens, so it can always pay. Trading runs in a MagicBlock ephemeral rollup; the USDC stays in a vault on Solana.
