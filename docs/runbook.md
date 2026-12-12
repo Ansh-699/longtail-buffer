@@ -40,6 +40,12 @@ Disk: the rollup writes 8.1 GB before it starts and the local Solana validator's
 3. Fill the environment from `.env.example` (choose `QUOTE_EDGE_BPS` from `docs/backtest.md`) and run `bufferd run`. It creates the board if there is none, and lists nothing until it has a volatility estimate (the first `market_chart` call) and the pool has capital.
 4. `GET /status` shows the CoinGecko budget, each asset's price and volatility, the edge in use (`edgeBps`, from `QUOTE_EDGE_BPS`), the fair cap beside the quoted cap for every open series and tier (`quotes`), the fee payer's rollup balance (`feePayer`), each reporter's state, the hedge book and the last hundred log lines. `GET /healthz` answers 503 once no price post has landed for 30 seconds (or twice `POST_WHEN_AGE_S`, if that is longer).
 
+## Streaming and rehearsal
+
+Set `COINGECKO_PLAN=pro` and `CG_STREAM=1` in the service environment. Leave `PRICE_POLL_S` and `POST_WHEN_AGE_S` blank for 30 s and 1 s respectively. Check `streaming`, `streamAsOf` and the reporter state on `/status`. A tick older than 30 s stops posting even when REST still answers. The stream reconnects with a delay of 1 to 60 s. Test the connection with `cargo test -p bufferd streamed_usd_quotes -- --ignored`. The live check uses CoinGecko credits and sends no transactions.
+
+Run `node scripts/devnet-e2e.mjs` offline first. For a funded rehearsal, use a dedicated devnet program with the daemon stopped. Follow the command at the top of that script with fresh keypairs and a test mint. Allow 32 minutes for the synthetic fixing. The default deposits 600 test USDC, leaves 200 in LP shares and checks the rest against the receipt and vault after payout retries. This run injects synthetic prices and must never touch a shared venue.
+
 ## Stop everything
 
 The guardian can only add pause bits; the admin can clear them (`SetPause`).

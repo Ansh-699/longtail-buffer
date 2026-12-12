@@ -1,12 +1,13 @@
 "use client";
 
+import { PracticeAccount } from "@/components/practice.tsx";
 import { useState } from "react";
 import Link from "next/link";
 
-import { unpaid } from "@/clients/buffer/src/index.ts";
+import { CONSTANTS, unpaid } from "@/clients/buffer/src/index.ts";
 import { useAccount } from "@/components/app-providers.tsx";
-import { ActivityLog, Attribution, Card, Shell, cashOf } from "@/components/ui.tsx";
-import { BUFFER_CONFIG } from "@/features/buffer/config.ts";
+import { ActivityLog, Attribution, Card, Choice, Shell, cashOf } from "@/components/ui.tsx";
+import { BUFFER_CONFIG, configured, explorerTx } from "@/features/buffer/config.ts";
 import { exitFloor, parseUsd, pct, positionView, usd, type PositionView } from "@/features/buffer/model.ts";
 import { useActions, useBase, useNow, useRollup } from "@/features/buffer/use-buffer.ts";
 
@@ -18,26 +19,57 @@ const PHASE: Record<PositionView["phase"], string> = {
 };
 
 export default function Positions() {
+  if (!configured()) return <PracticeAccount />;
+  return <Live />;
+}
+
+function Live() {
   const account = useAccount();
-  const { data: rollup, refresh: refreshRollup } = useRollup(account.address);
-  const { data: base, refresh: refreshBase } = useBase(account.address);
+  const { data: rollup, error: rollupError, refresh: refreshRollup } = useRollup(account.address);
+  const { data: base, error: baseError, refresh: refreshBase } = useBase(account.address);
   const now = useNow();
   const actions = useActions(account.signer, account.getToken, () => {
     refreshRollup();
     refreshBase();
   });
-  const [withdraw, setWithdraw] = useState("");
+  const [transfer, setTransfer] = useState("");
+  const [direction, setDirection] = useState<"deposit" | "withdraw">("deposit");
+  const [grant, setGrant] = useState({ pending: false, error: "", signature: "" });
+  const deposit = direction === "deposit";
+
+  async function faucet() {
+    if (!account.address || grant.pending) return;
+    setGrant({ pending: true, error: "", signature: "" });
+    try {
+      const response = await fetch("/api/faucet", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ owner: account.address }),
+      });
+      const { signature, error } = await response.json();
+      if (!response.ok || !signature) throw Error(error || "Faucet unavailable.");
+      setGrant({ pending: false, error: "", signature });
+      refreshBase();
+    } catch (error) {
+      setGrant({ pending: false, error: error instanceof Error ? error.message : "Faucet unavailable.", signature: "" });
+    }
+  }
 
   const cash = cashOf(rollup, base);
   const views = (rollup?.user?.positions ?? []).map((p, i) => positionView(p, i, rollup?.table ?? null, rollup?.board ?? null, now)).filter((v) => v !== null);
   const spread = base?.config?.exitSpreadBps ?? 0;
   const fee = base?.config?.withdrawFee ?? 0n;
   const pending = base?.receipt && rollup?.ticket ? unpaid(base.receipt, rollup.ticket) : 0n;
-  const amount = parseUsd(withdraw);
-  const canWithdraw = amount !== null && amount > 0n && cash !== null && amount + fee <= cash;
+  const amount = parseUsd(transfer);
+  const missingDestination = !!account.address && !!base?.receipt && !base.payoutReady;
+  const paused = !!(base?.config && base.config.pause & (deposit ? CONSTANTS.PAUSE_DEPOSITS : CONSTANTS.PAUSE_WITHDRAWALS));
+  const current = !!account.address && !!base?.config && !baseError && !rollupError;
+  const valid = current && !paused && base?.payoutReady && amount !== null && amount > 0n &&
+    (deposit ? amount <= base.usdc : cash !== null && amount + fee <= cash);
 
   return (
     <Shell cash={cash}>
+      <div className="intro"><h1>Your positions</h1><p>Review payouts and transfer USDC between your wallet and Buffer.</p></div>
+      <div className="desk"><div className="stack">
       {!account.authenticated && (
         <Card>
           <p>Sign in to see your positions.</p>
@@ -63,7 +95,7 @@ export default function Positions() {
             </div>
             <div className="row">
               <span className="muted">Worth now, about</span>
-              <strong className="num">{view.value === null ? "..." : `$${usd(BigInt(Math.round(view.value)))}`}</strong>
+              <strong className="num">{view.value === null ? "Unavailable" : `$${usd(BigInt(Math.round(view.value)))}`}</strong>
             </div>
             <div className="bar" role="img" aria-label="Value between the least and the most this position can pay">
               {view.bar !== null && <i style={{ left: `calc(${(view.bar * 100).toFixed(1)}% - 0.1rem)` }} />}
@@ -77,14 +109,14 @@ export default function Positions() {
             </div>
             {PHASE[view.phase] && <p className="muted">{PHASE[view.phase]}</p>}
             {view.phase === "open" && !view.exitRequested && (
-              <button className="quiet" disabled={floor === null || actions.busy} onClick={() => floor !== null && void actions.requestExit(view.index, floor)}>
+              <button className="quiet" disabled={!current || floor === null || actions.busy} onClick={() => floor !== null && void actions.requestExit(view.index, floor)}>
                 {floor === null ? "Exit not available without a live price" : `Exit now for at least $${usd(floor)}`}
               </button>
             )}
             {view.exitRequested && (
               <div className="row">
                 <span className="muted">Exit requested for at least ${usd(view.minOut)}. It fills within seconds if the pool agrees.</span>
-                <button className="quiet" disabled={actions.busy} onClick={() => void actions.cancelExit(view.index)}>
+                <button className="quiet" disabled={!current || actions.busy} onClick={() => void actions.cancelExit(view.index)}>
                   Cancel
                 </button>
               </div>
@@ -93,23 +125,44 @@ export default function Positions() {
           </Card>
         );
       })}
+      </div>
       {account.authenticated && (
         <Card title="Cash">
           <div className="row">
             <span className="muted">Available</span>
             <strong className="num">${usd(cash ?? 0n)}</strong>
           </div>
-          {pending > 0n && <p className="muted">${usd(pending)} is on its way to your wallet. Gains are paid after the next checkpoint, at most an hour.</p>}
+          <div className="row"><span className="muted">Wallet</span><strong>{base ? "$" + usd(base.usdc) : "Checking…"}</strong></div>
+          <Choice label="Transfer direction" value={direction} onChange={setDirection} options={[{value:"deposit",label:"Deposit"},{value:"withdraw",label:"Withdraw"}]} />
+          {baseError || rollupError ? (
+            <p role="alert">Waiting for a current account balance. Transfers are unavailable until the connection recovers.</p>
+          ) : missingDestination ? (
+            <p role="alert">
+              Your wallet’s USDC account is missing or unavailable. Restore it before withdrawing.
+              {pending > 0n && ` $${usd(pending)} is still pending. The keeper can retry payment once the account can receive USDC.`}
+            </p>
+          ) : pending > 0n && <p className="muted">${usd(pending)} is on its way to your wallet. Gains are paid after the next checkpoint, at most an hour.</p>}
+          {paused && <p role="alert">{deposit ? "Deposits" : "Withdrawals"} are paused.</p>}
           <label>
-            Withdraw to your wallet{fee > 0n ? ` (fee $${usd(fee)})` : ""}
-            <input inputMode="decimal" value={withdraw} onChange={(event) => setWithdraw(event.target.value)} placeholder="0.00" />
+            {deposit ? "Deposit from wallet" : "Withdraw to wallet"} in USDC{!deposit && fee > 0n ? ` (fee $${usd(fee)})` : ""}
+            <input inputMode="decimal" value={transfer} onChange={event => setTransfer(event.target.value)} placeholder="0.00" />
           </label>
-          <button disabled={!canWithdraw || actions.busy} onClick={() => amount !== null && void actions.withdraw(amount)}>
-            Withdraw
-          </button>
+          {transfer && !valid && current && !paused && <p role="alert">Enter a positive amount within your balance, including any fee.</p>}
+          <button disabled={!valid || actions.busy || grant.pending} onClick={async () => {
+            if (amount && await (deposit ? actions.deposit(amount, !!base?.receipt) : actions.withdraw(amount))) setTransfer("");
+          }}>{deposit ? base?.receipt ? "Deposit USDC" : "Open account and deposit" : "Withdraw USDC"}</button>
+          {process.env.NEXT_PUBLIC_CLUSTER === "devnet" && process.env.NEXT_PUBLIC_ENABLE_FAUCET === "1" && deposit && (
+            <>
+              <button className="quiet" disabled={!account.address || !base || !!baseError || base.usdc >= 1_000_000_000n || grant.pending || actions.busy}
+                onClick={faucet}>{grant.pending ? "Requesting…" : "Get 1,000 test USDC"}</button>
+              {grant.error && <span role="alert">{grant.error}</span>}
+              {grant.signature && <a href={explorerTx(grant.signature, false)} target="_blank" rel="noreferrer">View faucet transaction</a>}
+            </>
+          )}
           <ActivityLog log={actions.log} />
         </Card>
       )}
+      </div>
     </Shell>
   );
 }

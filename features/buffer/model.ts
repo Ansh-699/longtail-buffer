@@ -11,7 +11,9 @@ import {
   payoff,
   payoffAtoms,
   positionValue,
+  type AssetPrice,
   type Board,
+  type Pool,
   type Position,
   type Quote,
   type Series,
@@ -34,9 +36,25 @@ export function pct(bps: number): string {
 
 /** Dollars typed by a person as USDC atoms; `null` when it is not an amount. */
 export function parseUsd(text: string): bigint | null {
+  if (text.includes(",") && !/^\d{1,3}(,\d{3})+(\.\d{0,6})?$/.test(text.trim())) return null;
   const match = /^\s*(\d{1,12})(?:\.(\d{0,6}))?\s*$/.exec(text.replace(/,/g, ""));
   if (!match) return null;
   return BigInt(match[1]) * 1_000_000n + BigInt((match[2] ?? "").padEnd(6, "0"));
+}
+
+/** A loaded wallet without a receipt can open its account in the same deposit. */
+export function depositNeeded(amount: bigint | null, cash: bigint | null, hasAccount: boolean): bigint {
+  if (amount === null || amount < CONSTANTS.MIN_NOTIONAL || (hasAccount && cash === null)) return 0n;
+  return amount > (cash ?? 0n) ? amount - (cash ?? 0n) : 0n;
+}
+
+export function freshPrice(price: AssetPrice | undefined, now: number): price is AssetPrice {
+  return !!price && price.price > 0n && Math.abs(now - Number(price.publishTime)) <= CONSTANTS.MAX_PRICE_AGE;
+}
+
+/** pool::liability only requires a fresh mark when positions are open. */
+export function freshPoolMark(pool: Pick<Pool, "locked" | "escrow">, board: Pick<Board, "markTime">, now: number): boolean {
+  return pool.locked + pool.escrow === 0n || (board.markTime > 0n && Math.abs(now - Number(board.markTime)) <= CONSTANTS.MAX_MARK_AGE);
 }
 
 export interface Listing {
@@ -83,9 +101,9 @@ export type Offer =
 export function offer(listing: Listing | null, board: Board | null, tier: number, now: number): Offer {
   if (!listing || !board) return { ok: false, reason: "No series is open for this term right now." };
   const price = board.assets[listing.series.asset];
-  if (!price || price.price <= 0n || now - Number(price.publishTime) > CONSTANTS.MAX_PRICE_AGE) return { ok: false, reason: "Waiting for a fresh price." };
+  if (!freshPrice(price, now)) return { ok: false, reason: "Waiting for a fresh price." };
   const quote = listing.quote;
-  if (!quote || now - Number(quote.quoteTime) > CONSTANTS.MAX_QUOTE_AGE) return { ok: false, reason: "Waiting for a fresh cap quote." };
+  if (!quote || Math.abs(now - Number(quote.quoteTime)) > CONSTANTS.MAX_QUOTE_AGE) return { ok: false, reason: "Waiting for a fresh cap quote." };
   const capBps = quote.capBps[tier] ?? 0;
   if (capBps === 0) return { ok: false, reason: "This buffer is not on offer for this asset right now." };
   return { ok: true, capBps, bufferBps: CONSTANTS.BUFFER_TIERS[tier], slot: listing.slot, expiry: Number(listing.series.expiry) };
@@ -149,10 +167,11 @@ export interface PositionView {
 
 export function positionView(position: Position, index: number, table: SeriesTable | null, board: Board | null, now: number): PositionView | null {
   if (position.state === CONSTANTS.POSITION_EMPTY) return null;
-  const series = table?.series[position.slot];
-  const asset = series?.asset ?? 0;
+  const current = table?.series[position.slot];
+  const series = current?.id === position.seriesId ? current : undefined;
+  const asset = series?.asset ?? -1;
   const price = board?.assets[asset];
-  const priced = price && price.price > 0n;
+  const priced = !!series && freshPrice(price, now);
   const floor = floorAtoms(position.notional, position.bufferBps);
   const most = position.notional + lockAtoms(position.notional, position.capBps);
   const value = priced ? positionValue(position, { price: price.price, volBps: price.volBps, fwdBps: price.fwdBps }, now) : null;
@@ -188,4 +207,19 @@ export function exitFloor(view: PositionView, exitSpreadBps: number): bigint | n
   const ask = BigInt(Math.floor(view.value * (1 - exitSpreadBps / 1e4) * 0.995));
   const floor = ask < view.exitCeiling ? ask : view.exitCeiling;
   return floor > 0n ? floor : null;
+}
+
+/** Match the program's fee rounding and capital test before a buy reaches the signer. */
+export function capacity(
+  amount: bigint, capBps: number, series: Pick<Series, "openNotional" | "maxNotional" | "maxCapBps">,
+  pool: Pick<Pool, "cash" | "locked">, limits: { protocolFeeBps: number; utilMaxBps: number },
+): string | null {
+  if (amount + series.openNotional > series.maxNotional) return "This amount exceeds the remaining series capacity.";
+  if (capBps > series.maxCapBps) return "Waiting for a cap within the series limit.";
+  const locked = lockAtoms(amount, capBps);
+  const fee = amount * BigInt(limits.protocolFeeBps) / 10_000n;
+  if (pool.cash < locked + fee) return "The pool has too little free capital for this position.";
+  if ((pool.locked + locked) * 10_000n > (pool.cash + pool.locked - fee) * BigInt(limits.utilMaxBps))
+    return "The pool would exceed its allocation limit. Try a smaller amount.";
+  return null;
 }

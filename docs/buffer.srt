@@ -1,0 +1,82 @@
+1
+00:00:00,330 --> 00:00:03,070
+A ten percent buffer sounds reassuring.
+
+2
+00:00:03,070 --> 00:00:06,372
+What happens if the price
+falls twice that far?
+
+3
+00:00:06,372 --> 00:00:09,253
+Let’s try a simulated position in Solana.
+
+4
+00:00:10,330 --> 00:00:13,223
+Take a hundred test
+dollars for thirty days.
+
+5
+00:00:13,223 --> 00:00:16,051
+The first ten percent of a loss is covered.
+
+6
+00:00:16,051 --> 00:00:19,470
+In exchange, gains stop at
+eleven point two percent.
+
+7
+00:00:20,330 --> 00:00:23,391
+Move the expiry slider
+to a seven percent drop.
+
+8
+00:00:23,391 --> 00:00:26,713
+Holding the asset would
+leave ninety three dollars.
+
+9
+00:00:26,713 --> 00:00:29,188
+The position returns the full hundred.
+
+10
+00:00:30,330 --> 00:00:32,922
+Now let the asset lose twenty percent.
+
+11
+00:00:32,922 --> 00:00:35,241
+Holding it returns eighty dollars.
+
+12
+00:00:35,241 --> 00:00:39,266
+The buffer absorbs ten dollars
+of the loss, leaving ninety.
+
+13
+00:00:40,330 --> 00:00:42,219
+On a twenty nine percent rally,
+
+14
+00:00:42,219 --> 00:00:45,570
+a direct holder gets a hundred
+and twenty nine dollars.
+
+15
+00:00:45,570 --> 00:00:49,470
+Our position stops at a hundred
+eleven dollars and twenty cents.
+
+16
+00:00:50,330 --> 00:00:52,029
+Bitcoin has a smaller buffer.
+
+17
+00:00:52,029 --> 00:00:55,017
+The service checks CoinGecko
+prices and volatility.
+
+18
+00:00:55,017 --> 00:00:59,470
+The hedge is simulated, and real settlement
+still needs an independent feed.
+

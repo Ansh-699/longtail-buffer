@@ -5,6 +5,8 @@ import { PrivyProvider, usePrivy } from "@privy-io/react-auth";
 import { useSignTransaction, useWallets } from "@privy-io/react-auth/solana";
 import { noSigner, type SigningWallet } from "rollup-kit-web";
 
+import { configured } from "@/features/buffer/config.ts";
+import { PracticeProvider } from "./practice-provider.tsx";
 import { bufferSigner } from "@/features/buffer/signer.ts";
 
 /** Who is using the app and how they sign. */
@@ -38,6 +40,7 @@ const AccountContext = createContext<Account>(signedOut);
 export const useAccount = () => useContext(AccountContext);
 
 export function AppProviders({ children }: { children: React.ReactNode }) {
+  if (!configured()) return <PracticeProvider>{children}</PracticeProvider>;
   const appId = process.env.NEXT_PUBLIC_PRIVY_APP_ID;
   // Without an app id no PrivyProvider is mounted, so nothing below may call
   // a Privy hook (they throw without one). The pages still render and read

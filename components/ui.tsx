@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 
+import { usePractice } from "./practice-provider.tsx";
 import { cashDue } from "@/clients/buffer/src/index.ts";
 import { useAccount } from "@/components/app-providers.tsx";
 import { configured, explorerTx } from "@/features/buffer/config.ts";
@@ -21,17 +22,19 @@ const NAV = [
 /** Cash the viewer can spend in the rollup, or `null` before their account is read. */
 export function cashOf(rollup: Rollup | null, base: Base | null): bigint | null {
   if (!base?.receipt) return null;
-  if (!rollup?.user || !rollup.ticket) return base.receipt.depositedTotal - base.receipt.paidTotal;
+  if (!rollup?.user || !rollup.ticket) return null;
   return cashDue(rollup.user, base.receipt, rollup.ticket);
 }
 
 export function Shell({ children, cash }: { children: React.ReactNode; cash?: bigint | null }) {
   const path = usePathname();
   const account = useAccount();
+  const practice = usePractice();
   return (
     <>
       <header className="top">
         <Link href="/" className="brand">
+          <svg aria-hidden="true" width="32" height="32" viewBox="0 0 32 32" fill="none"><path d="M2 10 16 3l14 7-14 7z" fill="currentColor"/><path d="m3 16 13 6.5L29 16M3 22l13 6.5L29 22" stroke="currentColor" strokeWidth="3.5" strokeLinejoin="round"/></svg>
           Buffer
         </Link>
         <nav>
@@ -42,7 +45,7 @@ export function Shell({ children, cash }: { children: React.ReactNode; cash?: bi
           ))}
         </nav>
         <div className="who">
-          {account.authenticated ? (
+          {!configured() ? <Link className="balance" href="/positions">Practice · ${usd(practice?.state.cash ?? 0n)}</Link> : account.authenticated ? (
             <>
               {cash !== null && cash !== undefined && <span className="num">${usd(cash)}</span>}
               <button className="quiet" onClick={() => void account.logout()} title={account.label ?? undefined}>
@@ -59,14 +62,15 @@ export function Shell({ children, cash }: { children: React.ReactNode; cash?: bi
       <main>
         {!configured() && (
           <p className="notice" role="status">
-            Buffer is not deployed on this cluster yet, so there is nothing live to show. The pages below describe what it will do.
+            Practice mode. All amounts are simulated. No wallet or real funds are used.
           </p>
         )}
+        {practice?.error && <p className="error" role="alert">{practice.error}</p>}
         {children}
       </main>
       <footer>
         <Attribution />
-        <span>Devnet preview. Not an offer of any financial product.</span>
+        <span>Test environment · Capital is at risk.</span>
       </footer>
     </>
   );

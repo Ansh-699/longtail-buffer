@@ -1,8 +1,7 @@
 /**
  * Devnet only: mints 1,000 test USDC to a wallet that holds less than
  * that, so the flow can be tried without funds. The faucet key is the test
- * mint's authority. Off unless `FAUCET_KEYPAIR_JSON` is set and the cluster
- * is not mainnet.
+ * mint's authority. Requires the key and an explicit devnet cluster.
  *
  * Not run against a cluster: there were no keys.
  */
@@ -24,7 +23,7 @@ import { json, l1, need, signerFrom } from "@/worker/env.ts";
 const GRANT = 1_000_000_000n;
 
 export async function POST(request: Request) {
-  if (process.env.NEXT_PUBLIC_CLUSTER === "mainnet" || !process.env.FAUCET_KEYPAIR_JSON) return json({ error: "There is no faucet on this cluster." }, 404);
+  if (process.env.NEXT_PUBLIC_CLUSTER !== "devnet" || !process.env.FAUCET_KEYPAIR_JSON) return json({ error: "There is no faucet on this cluster." }, 404);
   try {
     const body = (await request.json().catch(() => null)) as { owner?: unknown } | null;
     if (typeof body?.owner !== "string") return json({ error: "Name a wallet." }, 400);

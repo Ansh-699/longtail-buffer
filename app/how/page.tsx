@@ -1,19 +1,21 @@
+import { Compare } from "@/components/payoff.tsx";
 import { Card, Shell } from "@/components/ui.tsx";
 
 export default function How() {
   return (
     <Shell>
-      <div className="prose">
+      <div className="intro">
         <h1>How it works</h1>
-        <p className="lede">A position is a 30 day agreement in USDC about the price of SOL or bitcoin. You never hold the asset.</p>
+        <p className="lede">A position is a 30-day agreement in USDC about the price of SOL or bitcoin. You never hold the asset.</p>
       </div>
+      <Compare />
       <Card title="What you get back" wide>
         <table>
           <thead>
             <tr>
               <th>At expiry the asset is</th>
               <th>You get</th>
-              <th>Example: $100, 10% buffer, 11.2% cap</th>
+              <th>On $100 with a 10% buffer and an 11.2% cap</th>
             </tr>
           </thead>
           <tbody>
@@ -43,13 +45,13 @@ export default function How() {
       </Card>
       <Card title="Step by step" wide>
         <div className="prose" style={{ maxWidth: "none" }}>
-          <p>1. Sign in with an email. A wallet is created for you; you do not need SOL.</p>
+          <p>1. On a configured network, sign in by email and connect an embedded Solana wallet.</p>
           <p>2. Deposit USDC from that wallet with one signature. USDC stays in a vault on Solana that only the program can move.</p>
-          <p>3. Pick an asset and a buffer. The cap moves with the market until you buy; yours is fixed when you do.</p>
+          <p>3. Pick an asset and a buffer. The cap moves with the market until you buy. Your cap is then fixed.</p>
           <p>4. The pool sets aside your largest possible gain at that moment. It cannot owe you more than it holds for you.</p>
           <p>5. You can ask to exit early. The pool fills at its estimate of the position&apos;s value if that meets your minimum.</p>
           <p>6. At 16:00 UTC on the last day the price is averaged over the final 30 minutes and the position settles into cash by itself.</p>
-          <p>7. Withdraw to your wallet. Money you deposited is paid at once; gains, and a second withdrawal before the next checkpoint, are paid after that checkpoint, at most an hour later.</p>
+          <p>7. Withdraw to your wallet. Money you deposited is paid at once. Gains, and a second withdrawal before the next checkpoint, are paid after that checkpoint. The target interval is one hour.</p>
         </div>
       </Card>
       <Card title="What can go wrong" wide>
@@ -71,10 +73,10 @@ export default function How() {
           </p>
           <p>
             <strong>Trading runs in a rollup.</strong> Balances are saved to Solana at checkpoints. If the rollup were lost, accounts return to the last
-            checkpoint; withdrawals already paid are not paid twice, and anything after the checkpoint is undone.
+            checkpoint. Withdrawals already paid are not paid twice, and anything after the checkpoint is undone.
           </p>
           <p>
-            <strong>This is a preview on devnet.</strong> The program has not been audited. A product like this is regulated in most places and is not
+            <strong>This is a test preview.</strong> The program has not been audited. A product like this is regulated in most places and is not
             offered to anyone here.
           </p>
         </div>

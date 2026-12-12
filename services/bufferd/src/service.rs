@@ -52,6 +52,7 @@ fn var(name: &str) -> Result<String> {
 
 fn var_or(name: &str, default: u64) -> Result<u64> {
     match std::env::var(name) {
+        Ok(text) if text.trim().is_empty() => Ok(default),
         Ok(text) => text
             .trim()
             .parse()
@@ -65,6 +66,7 @@ fn var_or(name: &str, default: u64) -> Result<u64> {
 struct AssetData {
     reference: Option<Sourced>,
     primary: Option<Sourced>,
+    stream: Option<Sourced>,
     /// `(sigma, bps)` and when it was computed.
     vol: Option<(f64, u32)>,
     drift: f64,
@@ -76,6 +78,7 @@ type Posting = (&'static str, Arc<Mutex<ReporterStatus>>);
 #[derive(Default)]
 struct Shared {
     market: Mutex<HashMap<u8, AssetData>>,
+    streaming: bool,
     /// The last lines each loop logged, newest last.
     log: Mutex<Vec<String>>,
     hedge: Mutex<Value>,
@@ -292,6 +295,68 @@ fn quote_inputs(shared: &Shared, chain: &Chain, product: &Product) -> Option<Quo
 
 // ---- market
 
+fn token_for(symbol: &str) -> Option<String> {
+    std::env::var(format!("ONCHAIN_TOKEN_{symbol}"))
+        .ok()
+        .filter(|v| !v.trim().is_empty())
+}
+
+impl AssetData {
+    fn reading(&self, streaming: bool, check_token: bool, now: u64) -> Reading {
+        let rest = market::reading(self.primary, self.reference, check_token);
+        if !streaming || rest.degraded {
+            return rest;
+        }
+        // Never let a healthy REST poll disguise a stalled stream. The REST
+        // timestamp still bounds freshness independently in the reporter.
+        let Some(tick) = self
+            .stream
+            .filter(|s| now.checked_sub(s.as_of).is_some_and(|age| age <= 30))
+        else {
+            return Reading {
+                degraded: true,
+                reasons: vec!["no fresh stream price".into()],
+                ..Reading::default()
+            };
+        };
+        let mut price = market::reading(Some(tick), self.reference, true);
+        if check_token {
+            let token = market::reading(Some(tick), self.primary, true);
+            if token.degraded {
+                return token;
+            }
+            price.confidence = price.confidence.max(token.confidence);
+            price.as_of = price.as_of.min(token.as_of);
+        }
+        price
+    }
+}
+
+async fn stream_loop(shared: Arc<Shared>, client: Arc<Client>) {
+    let ids = PRODUCTS.map(|p| p.coingecko_id);
+    let mut delay = 1;
+    loop {
+        let result = client
+            .stream_prices(&ids, |id, price, as_of| {
+                let Some(product) = PRODUCTS.iter().find(|p| p.coingecko_id == id) else {
+                    return;
+                };
+                let mut market = shared.market.lock().expect("market lock");
+                let data = market.entry(product.asset).or_default();
+                if data.stream.is_none_or(|prev| as_of > prev.as_of) {
+                    data.stream = Some(Sourced { price, as_of });
+                    delay = 1;
+                }
+            })
+            .await;
+        if let Err(error) = result {
+            shared.note(format!("market: stream: {error}"));
+        }
+        tokio::time::sleep(Duration::from_secs(delay)).await;
+        delay = (delay * 2).min(60);
+    }
+}
+
 async fn market_loop(
     shared: Arc<Shared>,
     client: Arc<Client>,
@@ -302,12 +367,7 @@ async fn market_loop(
     // On-chain token addresses to cross-check against, when configured.
     let tokens: Vec<(u8, String)> = PRODUCTS
         .iter()
-        .filter_map(|p| {
-            Some((
-                p.asset,
-                std::env::var(format!("ONCHAIN_TOKEN_{}", p.symbol)).ok()?,
-            ))
-        })
+        .filter_map(|p| Some((p.asset, token_for(p.symbol)?)))
         .collect();
     let mut last_slow = 0u64;
     loop {
@@ -799,18 +859,13 @@ fn start_reporters(
         )?);
         statuses.push((product.symbol, reporter.status()));
         let key = Keypair::from_json(reporter_json)?.pubkey();
-        let expect_primary = std::env::var(format!("ONCHAIN_TOKEN_{}", product.symbol)).is_ok();
+        let expect_primary = token_for(product.symbol).is_some();
         let (for_reading, for_post) = (shared.clone(), shared.clone());
         tasks.push(tokio::spawn(reporter.run(
             move || {
                 let data = for_reading.asset(product.asset);
-                async move {
-                    Ok::<Reading, anyhow::Error>(market::reading(
-                        data.primary,
-                        data.reference,
-                        expect_primary,
-                    ))
-                }
+                let reading = data.reading(for_reading.streaming, expect_primary, now_s());
+                async move { Ok::<Reading, anyhow::Error>(reading) }
             },
             move |post| {
                 let data = for_post.asset(product.asset);
@@ -834,10 +889,19 @@ fn start_reporters(
 pub async fn run() -> Result<()> {
     let plan = Plan::from_env()?;
     let kind = plan.kind;
+    let streaming = var_or("CG_STREAM", 0)?;
+    anyhow::ensure!(streaming <= 1, "CG_STREAM must be 0 or 1");
+    let streaming = streaming == 1;
+    anyhow::ensure!(
+        !streaming || kind == PlanKind::Pro,
+        "CG_STREAM needs COINGECKO_PLAN=pro"
+    );
     let budget = Arc::new(Budget::from_env(kind)?);
     let price_every = Duration::from_secs(var_or(
         "PRICE_POLL_S",
-        if kind == PlanKind::Pro {
+        if streaming {
+            30
+        } else if kind == PlanKind::Pro {
             10
         } else {
             plan.default_poll_seconds()
@@ -853,9 +917,7 @@ pub async fn run() -> Result<()> {
         var_or("PAYER_MIN_LAMPORTS", keeper::PAYER_MIN_LAMPORTS)?,
         var_or("PAYER_TOPUP_LAMPORTS", keeper::PAYER_TOPUP_LAMPORTS)?,
     );
-    let cross_checked = PRODUCTS
-        .iter()
-        .any(|p| std::env::var(format!("ONCHAIN_TOKEN_{}", p.symbol)).is_ok());
+    let cross_checked = PRODUCTS.iter().any(|p| token_for(p.symbol).is_some());
     let mut polls = vec![
         Poll::new("simple/price", price_every, 1),
         Poll::new(
@@ -864,6 +926,15 @@ pub async fn run() -> Result<()> {
             PRODUCTS.len() as u32,
         ),
     ];
+    if streaming {
+        // Two quotes and a heartbeat per ten seconds, 0.1 credits each.
+        // Actual frames share the REST budget even if the rate increases.
+        polls.push(Poll::new(
+            "CGSimplePrice",
+            Duration::from_secs(100),
+            PRODUCTS.len() as u32 + 1,
+        ));
+    }
     if cross_checked {
         polls.push(Poll::new("onchain tokens", price_every, 1));
     }
@@ -880,14 +951,21 @@ pub async fn run() -> Result<()> {
         pubkey(&var("MAGICBLOCK_VALIDATOR")?)?,
     );
     let (l1_url, er_url) = (var("L1_RPC_URL")?, var("ER_RPC_URL")?);
-    let l1_send = std::env::var("L1_SEND_URL").unwrap_or_else(|_| l1_url.clone());
+    let l1_send = std::env::var("L1_SEND_URL")
+        .ok()
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| l1_url.clone());
     let reporter_json = var("REPORTER_KEYPAIR_JSON")?;
     let keeper_key = Keypair::from_json(&var("KEEPER_KEYPAIR_JSON")?)?;
     let shared = Arc::new(Shared {
+        streaming,
         edge_bps,
         ..Shared::default()
     });
 
+    if streaming {
+        tokio::spawn(stream_loop(shared.clone(), client.clone()));
+    }
     tokio::spawn(market_loop(
         shared.clone(),
         client,
@@ -902,6 +980,7 @@ pub async fn run() -> Result<()> {
     let mut max_silence_s = MAX_SILENCE_S;
     for product in PRODUCTS {
         let config = ReporterConfig {
+            post_when_age_s: var_or("POST_WHEN_AGE_S", if streaming { 1 } else { 4 })?,
             // REST prices are seconds to a minute old when they arrive.
             source_max_age_s: var_or("SOURCE_MAX_AGE_S", 120)?,
             ..ReporterConfig::from_env(1e6, Caps::DEFAULT)?
@@ -1006,7 +1085,10 @@ pub async fn run() -> Result<()> {
     };
     tokio::spawn(hedger);
 
-    let bind = std::env::var("HTTP_BIND").unwrap_or_else(|_| "127.0.0.1:8787".into());
+    let bind = std::env::var("HTTP_BIND")
+        .ok()
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| "127.0.0.1:8787".into());
     let landed = shared.clone();
     let for_status = shared.clone();
     let router = status::router(
@@ -1021,6 +1103,8 @@ pub async fn run() -> Result<()> {
                         "offered": offered,
                         "price": data.reference.map(|s| s.price),
                         "priceAsOf": data.reference.map(|s| s.as_of),
+                        "streamPrice": data.stream.map(|s| s.price),
+                        "streamAsOf": data.stream.map(|s| s.as_of),
                         "onchainPrice": data.primary.map(|s| s.price),
                         "volBps": data.vol.map(|(_, bps)| bps),
                         "fwdBps": market::fwd_bps(data.drift),
@@ -1038,6 +1122,7 @@ pub async fn run() -> Result<()> {
                 "service": "bufferd",
                 "attribution": "Data by CoinGecko API (https://www.coingecko.com/en/api)",
                 "coingecko": budget.status(),
+                "streaming": for_status.streaming,
                 "edgeBps": for_status.edge_bps,
                 "market": market,
                 "quotes": *for_status.quotes.lock().expect("quotes lock"),
@@ -1071,6 +1156,33 @@ pub async fn run() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_stream_cannot_mask_an_outage_or_disagreement() {
+        use feed_kit::reference::index_target;
+        let at = |price, as_of| Some(Sourced { price, as_of });
+        let mut data = AssetData {
+            reference: at(100., 950),
+            ..Default::default()
+        };
+        assert!(data.reading(true, false, 1000).degraded);
+        assert_eq!(data.reading(false, false, 1000).value, Some(100.));
+        data.stream = at(100.5, 999);
+        assert_eq!(
+            index_target(&data.reading(true, false, 1000), 1000, 60).unwrap(),
+            (100.5, 0.25)
+        );
+        assert!(data.reading(true, false, 1030).degraded);
+        assert!(data.reading(true, true, 1000).degraded);
+        data.primary = at(99.1, 940);
+        assert!(data.reading(true, true, 1000).degraded);
+        data.primary = at(100., 940);
+        assert_eq!(data.reading(true, true, 1000).as_of, Some(940));
+        data.reference = at(95., 995);
+        assert!(data.reading(true, false, 1000).degraded);
+        data.reference = at(100., 800);
+        assert!(index_target(&data.reading(true, false, 1000), 1000, 120).is_err());
+    }
 
     /// A JSON-RPC endpoint playing the rollup and mainnet at once: the fee
     /// payer's balance is `state.0`, the keeper is rich, and sends are

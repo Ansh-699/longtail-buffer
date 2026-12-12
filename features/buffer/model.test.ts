@@ -1,5 +1,8 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
+import { address, getAddressEncoder } from "@solana/kit";
+import { TOKEN_PROGRAM_ID } from "rollup-kit-web";
+import { payoutBalance } from "./chain.ts";
 
 import { CONSTANTS, decodeBoard, decodeSeriesTable, decodeUser, type Board, type Position, type SeriesTable } from "@/clients/buffer/src/index.ts";
 import * as model from "./model.ts";
@@ -32,12 +35,51 @@ describe("amounts", () => {
     expect(model.parseUsd("100")).toBe(100n * USDC);
     expect(model.parseUsd(" 1,250.5 ")).toBe(1_250_500_000n);
     expect(model.parseUsd("0.000001")).toBe(1n);
-    for (const bad of ["", "abc", "-5", "1.0000001", "1e3", "1.2.3"]) expect(model.parseUsd(bad), bad).toBeNull();
+    for (const bad of ["", "abc", "-5", "1.0000001", "1e3", "1.2.3", "1,0", "1,00,0", "1.2,34"]) expect(model.parseUsd(bad), bad).toBeNull();
+  });
+});
+
+describe("withdrawals and liquidity", () => {
+  it("distinguishes an empty payout account from a missing, frozen or mismatched account", () => {
+    const mint = address("EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v");
+    const owner = user.owner;
+    const data = new Uint8Array(165);
+    const token = { owner: TOKEN_PROGRAM_ID, data };
+    data.set(getAddressEncoder().encode(mint), 0);
+    data.set(getAddressEncoder().encode(owner), 32);
+    expect(payoutBalance(null, mint, owner)).toBeNull();
+    expect(payoutBalance(token, mint, owner)).toBeNull();
+    data[108] = 1;
+    expect(payoutBalance(token, mint, owner)).toBe(0n);
+    new DataView(data.buffer).setBigUint64(64, 12n * USDC, true);
+    expect(payoutBalance(token, mint, owner)).toBe(12n * USDC);
+    expect(payoutBalance(token, owner, mint)).toBeNull();
+    expect(payoutBalance({ ...token, owner }, mint, owner)).toBeNull();
+    data[108] = 2;
+    expect(payoutBalance(token, mint, owner)).toBeNull();
+  });
+
+  it("refuses stale marks only for pools with open exposure", () => {
+    const pool = { locked: USDC, escrow: 10n * USDC };
+    const now = 2_000_000_000;
+    const markTime = BigInt(now - CONSTANTS.MAX_MARK_AGE);
+    expect(model.freshPoolMark(pool, { markTime }, now)).toBe(true);
+    expect(model.freshPoolMark(pool, { markTime }, now + 1)).toBe(false);
+    expect(model.freshPoolMark(pool, { markTime: 0n }, now)).toBe(false);
+    expect(model.freshPoolMark({ locked: 0n, escrow: 0n }, { markTime: 0n }, now)).toBe(true);
   });
 });
 
 describe("what can be bought", () => {
   const now = 2_000_000_000;
+
+  it("funds a first buy and waits for known cash on existing accounts", () => {
+    expect(model.depositNeeded(100n * USDC, null, false)).toBe(100n * USDC);
+    expect(model.depositNeeded(100n * USDC, null, true)).toBe(0n);
+    expect(model.depositNeeded(100n * USDC, 30n * USDC, true)).toBe(70n * USDC);
+    expect(model.depositNeeded(100n * USDC, 110n * USDC, true)).toBe(0n);
+    expect(model.depositNeeded(1n, null, false)).toBe(0n);
+  });
 
   it("offers the open series nearest the term, with its cap", () => {
     const { table: t, board: b } = open(now, 30);
@@ -84,10 +126,12 @@ describe("what can be bought", () => {
   });
 });
 
+const atTime = (time: number) => ({...board, assets: board.assets.map((p) => ({...p, publishTime: BigInt(time)}))});
+
 describe("positions", () => {
   it("reads the positions of a real account", () => {
     const now = Number(user.positions[0].expiry) - 20 * model.DAY;
-    const views = user.positions.map((p, i) => model.positionView(p, i, table, board, now)).filter((v) => v !== null);
+    const views = user.positions.map((p, i) => model.positionView(p, i, table, atTime(now), now)).filter((v) => v !== null);
     expect(views.length).toBe(2);
     const [asked, held] = views;
     expect([asked.exitRequested, held.exitRequested]).toEqual([true, false]);
@@ -107,7 +151,7 @@ describe("positions", () => {
     expect(held.exitCeiling).toBe(100n * USDC);
     // Five days after the purchase a third of the half lock (5.6) is on top.
     const bought = Number(user.positions[1].expiry) - user.positions[1].life;
-    const later = model.positionView(user.positions[1], 1, table, board, bought + 5 * model.DAY);
+    const later = model.positionView(user.positions[1], 1, table, atTime(bought + 5 * model.DAY), bought + 5 * model.DAY);
     expect(later?.exitCeiling).toBe(100n * USDC + 1_866_666n);
   });
 
@@ -130,7 +174,9 @@ describe("positions", () => {
   it("asks an exit floor under the estimate and inside the program's ceiling", () => {
     const position: Position = user.positions[1];
     const now = Number(position.expiry) - 20 * model.DAY;
-    const view = model.positionView(position, 1, table, board, now)!;
+    const stale = model.positionView(position, 1, table, atTime(now - 11), now)!;
+    expect(model.exitFloor(stale, 50)).toBeNull();
+    const view = model.positionView(position, 1, table, atTime(now), now)!;
     const floor = model.exitFloor(view, 50)!;
     expect(Number(floor)).toBeLessThan(view.value!);
     expect(Number(floor)).toBeGreaterThan(view.value! * 0.98);

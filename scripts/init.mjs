@@ -12,13 +12,13 @@
 // Never run by anything in this repository. Not yet run against a cluster.
 import { address } from "@solana/kit";
 import { topUp } from "rollup-kit-web";
-import { banner, rpcFor, send } from "rollup-kit-web/scripts";
+import { accountBytes, rpcFor, send } from "rollup-kit-web/scripts";
 
 import { CONSTANTS } from "../clients/buffer/src/index.ts";
-import { initBoard, setup, signer, USDC, ZERO } from "./common.mjs";
+import { initBoard, scriptBanner, setup, signer, USDC, waitFor, ZERO } from "./common.mjs";
 
 const { o, program } = await setup({ reporter: undefined, guardian: undefined, treasury: undefined, "protocol-fee-bps": "10", "exit-spread-bps": "50", "util-max-bps": "8000", "withdraw-fee": "0", "redeem-delay-s": "86400", "payer-float": "250000000" });
-banner(o, `Initialise Buffer ${program.program}`);
+scriptBanner(o, `Initialise Buffer ${program.program}`);
 const admin = await signer(o, "keypair", o.keypair);
 const keeper = await signer(o, "keeper");
 const other = (name) => (o[name] ? address(o[name]) : admin.address);
@@ -56,7 +56,19 @@ await send(o, l1, "InitSingletons", [await program.initSingletons({ admin: admin
 // fails with InsufficientFundsForRent). So the first top-up is part of
 // initialisation; bufferd's keeper keeps it above PAYER_MIN_LAMPORTS after.
 if (program.rollup) {
-  await send(o, l1, "TopUp the fee payer (checkpoint account)", [await topUp(admin.address, program.pdas.checkpoint, BigInt(o["payer-float"]))], admin);
+  const amount = BigInt(o["payer-float"]);
+  const checkpoint = () => accountBytes(er, program.pdas.checkpoint);
+  const before = o.send ? await waitFor("checkpoint delegation in the rollup", async () => {
+    const account = await checkpoint();
+    return account?.owner === program.program && account;
+  }) : null;
+  await send(o, l1, "TopUp the fee payer (checkpoint account)", [await topUp(admin.address, program.pdas.checkpoint, amount)], admin);
+  if (o.send) {
+    await waitFor("the checkpoint top-up in the rollup", async () => (await checkpoint())?.lamports >= before.lamports + amount);
+    for (const key of ["pool", "series"]) {
+      await waitFor(`${key} delegation in the rollup`, async () => (await accountBytes(er, program.pdas[key]))?.owner === program.program);
+    }
+  }
 }
 // In the rollup, once the delegation has been picked up: the board at a
 // fresh nonce, which the checkpoint account keeps.

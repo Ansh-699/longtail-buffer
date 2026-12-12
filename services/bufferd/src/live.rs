@@ -162,3 +162,39 @@ async fn derivatives_carry_both_assets_perpetuals_with_funding_and_open_interest
         assert!(drift.is_finite() && drift.abs() <= pricing::cap::MAX_DRIFT);
     }
 }
+
+#[tokio::test]
+#[ignore = "requires CoinGecko Pro WebSocket access"]
+async fn streamed_usd_quotes_pass_the_rest_cross_check() {
+    use std::time::Duration;
+    let client = client();
+    let ids = ["solana", "bitcoin"];
+    let mut ticks = [None; 2];
+    let (tx, mut rx) = tokio::sync::mpsc::channel(4);
+    let stream = client.stream_prices(&ids, |id, price, as_of| {
+        let _ = tx.try_send((id.to_string(), Sourced { price, as_of }));
+    });
+    tokio::pin!(stream);
+    let limit = tokio::time::sleep(Duration::from_secs(45));
+    tokio::pin!(limit);
+    while ticks.iter().any(Option::is_none) {
+        tokio::select! {
+            result = &mut stream => panic!("stream stopped: {result:?}"),
+            _ = &mut limit => panic!("missing one or both asset quotes"),
+            Some((id, tick)) = rx.recv() => ticks[usize::from(id == "bitcoin")] = Some(tick),
+        }
+    }
+    let rest = client.simple_price(&ids, "usd").await.unwrap();
+    for (id, tick) in ids.into_iter().zip(ticks) {
+        let price = &rest[id];
+        let reference = Sourced {
+            price: price.price,
+            as_of: price.last_updated_at.unwrap(),
+        };
+        let reading = market::reading(tick, Some(reference), true);
+        assert!(
+            feed_kit::reference::index_target(&reading, now(), 120).is_ok(),
+            "unusable quote for {id}"
+        );
+    }
+}

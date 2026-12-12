@@ -54,7 +54,7 @@ pub fn reading(
     let gap = (primary.price / reference.price - 1.0).abs();
     if gap > MAX_SOURCE_GAP {
         return degraded(format!(
-            "sources disagree by {:.2}%: {} on chain, {} reference",
+            "sources disagree by {:.2}%: {} primary, {} reference",
             gap * 100.0,
             primary.price,
             reference.price

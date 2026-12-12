@@ -1,17 +1,24 @@
 "use client";
 
+import { PracticeAccount } from "@/components/practice.tsx";
+import { configured } from "@/features/buffer/config.ts";
 import { useState } from "react";
 
 import { CONSTANTS, poolNav } from "@/clients/buffer/src/index.ts";
 import { useAccount } from "@/components/app-providers.tsx";
 import { ActivityLog, Attribution, Card, Shell, cashOf } from "@/components/ui.tsx";
-import { parseUsd, pct, usd } from "@/features/buffer/model.ts";
+import { freshPoolMark, parseUsd, pct, usd } from "@/features/buffer/model.ts";
 import { useActions, useBase, useNow, useRollup } from "@/features/buffer/use-buffer.ts";
 
 export default function Earn() {
+  if (!configured()) return <PracticeAccount earn />;
+  return <Live />;
+}
+
+function Live() {
   const account = useAccount();
-  const { data: rollup, refresh: refreshRollup } = useRollup(account.address);
-  const { data: base, refresh: refreshBase } = useBase(account.address);
+  const { data: rollup, error: rollupError, refresh: refreshRollup } = useRollup(account.address);
+  const { data: base, error: baseError, refresh: refreshBase } = useBase(account.address);
   const now = useNow();
   const actions = useActions(account.signer, account.getToken, () => {
     refreshRollup();
@@ -19,11 +26,19 @@ export default function Earn() {
   });
   const [deposit, setDeposit] = useState("");
 
+  const [percent, setPercent] = useState(100);
+  const paused = !!(base?.config && base.config.pause & CONSTANTS.PAUSE_TRADING);
+  const current = !!account.address && !rollupError && !baseError && !!base?.config;
   const cash = cashOf(rollup, base);
   const pool = rollup?.pool ?? null;
-  const nav = pool && rollup?.board ? poolNav(pool, rollup.board) : null;
+  const board = rollup?.board;
+  const nav = pool && board && !rollupError && freshPoolMark(pool, board, now) ? poolNav(pool, board) : null;
   const user = rollup?.user ?? null;
-  const mine = nav && user ? (user.lpShares * nav.sharePrice) / 1_000_000n : 0n;
+  const mine = nav && user && pool?.shares ? user.lpShares * nav.nav / pool.shares : null;
+  const shares = user ? user.lpShares * BigInt(percent) / 100n : 0n;
+  const redemption = user && pool?.shares && nav ? user.lpRedeemShares * nav.nav / pool.shares : null;
+  const liquid = redemption !== null && pool && base?.config && pool.cash >= redemption &&
+    (pool.cash - redemption + pool.locked) * BigInt(base.config.utilMaxBps) >= pool.locked * 10_000n;
   const delay = base?.config?.redeemDelayS ?? 0;
   const asked = user && user.lpRedeemShares > 0n ? Number(user.lpRedeemAt) + delay : null;
   // A request lapses REDEEM_WINDOW after it is ready; then it is as if none was made.
@@ -33,29 +48,32 @@ export default function Earn() {
 
   return (
     <Shell cash={cash}>
-      <div className="prose">
+      <div className="intro">
         <h1>Back the buffers</h1>
         <p className="lede">
-          The pool is the other side of every position. It keeps what buyers give up above their cap and pays what they are protected from. It only works
-          hedged, and the hedge is run by the operator off chain.
+          The pool is the other side of every position. It keeps what buyers give up above their cap and pays what they are protected from. This preview simulates a hedge. The pool remains exposed to losses.
         </p>
       </div>
+      <div className="desk">
       <Card title="The pool">
+        {paused && <p role="alert">Pool deposits and redemptions are paused.</p>}
+        {(baseError || rollupError) && <p role="alert">Waiting for current balances and limits.</p>}
+        {pool && !nav && <p role="status">Waiting for a current pool valuation. Deposits and redemptions will resume when it updates.</p>}
         <div className="row">
           <span className="muted">Value</span>
-          <strong className="num">{nav ? `$${usd(nav.nav)}` : "..."}</strong>
+          <strong className="num">{nav ? `$${usd(nav.nav)}` : "Unavailable"}</strong>
         </div>
         <div className="row">
           <span className="muted">Set aside for open positions</span>
-          <span className="num">{pool ? `$${usd(pool.locked)} (${pct(nav?.utilisationBps ?? 0)} of capital)` : "..."}</span>
+          <span className="num">{pool && nav ? `$${usd(pool.locked)} (${pct(nav.utilisationBps)} of capital)` : "Unavailable"}</span>
         </div>
         <div className="row">
           <span className="muted">Limit on what may be set aside</span>
-          <span className="num">{base?.config ? pct(base.config.utilMaxBps) : "..."}</span>
+          <span className="num">{base?.config ? pct(base.config.utilMaxBps) : "Unavailable"}</span>
         </div>
         <div className="row">
           <span className="muted">Your share</span>
-          <strong className="num">${usd(mine)}</strong>
+          <strong className="num">{mine === null ? "Unavailable" : `$${usd(mine)}`}</strong>
         </div>
         <Attribution />
       </Card>
@@ -65,28 +83,35 @@ export default function Earn() {
             Add from your cash (${usd(cash ?? 0n)} available)
             <input inputMode="decimal" value={deposit} onChange={(event) => setDeposit(event.target.value)} placeholder="0.00" />
           </label>
-          <button disabled={amount === null || amount <= 0n || cash === null || amount > cash || actions.busy} onClick={() => amount !== null && void actions.lpDeposit(amount)}>
+          <button disabled={!current || paused || !nav || amount === null || amount <= 0n || cash === null || amount > cash || actions.busy} onClick={() => amount !== null && void actions.lpDeposit(amount)}>
             Add to the pool
           </button>
           {lapsed && <p className="muted">Your last request lapsed: it was not completed within a day of being ready.</p>}
           {user && user.lpShares > 0n && redeemAt === null && (
-            <button className="quiet" disabled={actions.busy} onClick={() => void actions.lpRequestRedeem(user.lpShares)}>
-              Ask to take everything out
-            </button>
+            <>
+              <label>Shares to redeem · {percent}%
+                <input type="range" min="1" max="100" value={percent} onChange={e => setPercent(e.target.valueAsNumber)} />
+              </label>
+              <button className="quiet" disabled={!current || paused || !nav || shares === 0n || actions.busy} onClick={() => void actions.lpRequestRedeem(shares)}>
+                Request redemption{nav && pool?.shares ? " · about $" + usd(shares * nav.nav / pool.shares) : ""}
+              </button>
+            </>
           )}
           {redeemAt !== null && now < redeemAt && <p className="muted">Redemption requested. It can be completed in {Math.ceil((redeemAt - now) / 60)} minutes.</p>}
           {redeemAt !== null && now >= redeemAt && (
-            <button className="quiet" disabled={actions.busy} onClick={() => void actions.lpRedeem()}>
-              Complete the redemption
+            <button className="quiet" disabled={!current || paused || !liquid || actions.busy} onClick={() => void actions.lpRedeem()}>
+              {liquid ? "Redeem $" + usd(redemption) : "Waiting for available capital"}
             </button>
           )}
           <p className="muted">
             Taking money out has a delay of {Math.round(delay / 3600)} hours after you ask, then can be completed for a day, after which the request lapses and
             you ask again. It is paid from the pool&apos;s free cash only, and waits while too much of the pool is set aside for open positions.
           </p>
+          <Attribution />
           <ActivityLog log={actions.log} />
         </Card>
       )}
+      </div>
       <Card title="What a provider is exposed to" wide>
         <div className="prose" style={{ maxWidth: "none" }}>
           <p>

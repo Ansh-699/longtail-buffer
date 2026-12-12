@@ -148,5 +148,5 @@ What M0 changed (see `06-m0-findings.md` in the design folder and `services/buff
 * `SetAsset` is its own opcode (31).
 * The fixing needs no legacy `ScheduleTask`: the crank is Hydra, through the official crate.
 * The service's endpoints are `/status` and `/healthz` (feed-kit's router), not `/v1/status`.
-* The reporter polls REST every 10 s and reposts every 4 s while the source is under two minutes old. There is no WebSocket client and no minute bars, and RWA (tokenized stock) assets are not listed.
+* The Pro REST default polls every 10 s and reposts after 4 s. With CG_STREAM=1 the reporter uses a live CoinGecko tick, polls REST every 30 s for comparison and defaults to a 1 s repost interval. A missing or stale tick, a missing configured price, or a deviation over 1% stops posting. The oldest input bounds freshness. Both paths use the same provider. Minute bars and tokenized stocks remain outside this release.
 * The hedger is not a shadow log (M0), and tiers and sizes are set from M0 as described above.

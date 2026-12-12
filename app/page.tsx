@@ -1,56 +1,67 @@
 "use client";
 
+import { useState } from "react";
 import Link from "next/link";
 
 import { CONSTANTS } from "@/clients/buffer/src/index.ts";
 import { useAccount } from "@/components/app-providers.tsx";
 import { Attribution, Card, Shell, cashOf } from "@/components/ui.tsx";
-import { BUFFER_CONFIG } from "@/features/buffer/config.ts";
-import { buyable, pct, usd } from "@/features/buffer/model.ts";
+import { Coin } from "@/components/coin.tsx";
+import { Scenario } from "@/components/payoff.tsx";
+import { BUFFER_CONFIG, configured } from "@/features/buffer/config.ts";
+import { buyable, freshPrice, listingFor, offer, pct, usd } from "@/features/buffer/model.ts";
+import { sampleTerms } from "@/features/buffer/practice.ts";
 import { useBase, useNow, useRollup } from "@/features/buffer/use-buffer.ts";
 
 export default function Home() {
   const account = useAccount();
-  const rollup = useRollup(account.address).data;
+  const {data:rollup, error} = useRollup(account.address);
   const base = useBase(account.address).data;
   const now = useNow();
+  const [move, setMove] = useState(-20);
+  const [symbol, setSymbol] = useState<"SOL" | "BTC">("SOL");
+  const terms = sampleTerms[symbol];
 
   return (
     <Shell cash={cashOf(rollup, base)}>
-      <div className="prose" style={{ textAlign: "center", justifyItems: "center" }}>
-        <h1>Buy it. The first 10% of a fall is not yours.</h1>
-        <p className="lede">
-          Pick SOL or bitcoin and an amount. For 30 days, losses inside the buffer are absorbed. Gains are yours up to a cap shown before you buy. No fee, no
-          premium: the cap is the price.
-        </p>
+      <div className="intro">
+        <h1>Choose your buffer</h1>
+        <p>Limit your upside to absorb the first 5% or 10% of a decline. You take losses beyond that.</p>
       </div>
-      <div className="grid" style={{ maxWidth: "44rem" }}>
-        {BUFFER_CONFIG.assets.map((asset) => {
-          const price = rollup?.board?.assets[asset.index];
-          const listings = buyable(rollup?.table ?? null, rollup?.board ?? null, asset.index, now);
-          const caps = listings.flatMap((listing) => listing.quote?.capBps ?? []).filter((cap) => cap > 0);
-          const fresh = price && price.price > 0n && now - Number(price.publishTime) <= CONSTANTS.MAX_PRICE_AGE;
-          return (
-            <Card key={asset.symbol}>
-              <div className="row">
-                <h2>{asset.name}</h2>
-                <span className="num muted">{fresh ? `$${usd(price.price)}` : "no live price"}</span>
+      {error && configured() && <p role="alert" className="error">Quotes unavailable. Reconnecting to the price board.</p>}
+      <div className="desk">
+        <div className="stack">
+          <section className="surface">
+            <div className="row compareHead"><h2>What happens to $100?</h2>
+              <div className="switch">{BUFFER_CONFIG.assets.map(a =>
+                <button key={a.symbol} aria-pressed={a.symbol === symbol} onClick={() => setSymbol(a.symbol)}>{a.symbol}</button>)}</div>
+            </div>
+            <Scenario symbol={symbol} {...terms} amount={100_000_000n} move={move} change={setMove} />
+            <p className="muted">Example at 30 days. Move the slider to compare payouts.</p>
+          </section>
+        </div>
+        <div className="stack">
+          {BUFFER_CONFIG.assets.map(asset => {
+            const price = rollup?.board?.assets[asset.index];
+            const listing = listingFor(buyable(rollup?.table ?? null, rollup?.board ?? null, asset.index, now), 30);
+            const terms = sampleTerms[asset.symbol];
+            const quotes = CONSTANTS.BUFFER_TIERS.map((_, i) => offer(listing, rollup?.board ?? null, i, now)).filter(q => q.ok);
+            const quote = configured() ? quotes.find(q => q.bufferBps === terms.buffer) ?? quotes[0] : {bufferBps:terms.buffer,capBps:terms.cap};
+            return <Card key={asset.symbol}>
+              <div className="asset"><Coin symbol={asset.symbol}/><h2>{asset.name}<small>{asset.symbol}</small></h2>
+                <span className="muted">{configured() && freshPrice(price, now) ? "$"+usd(price.price) : "30 days"}</span>
               </div>
-              <p className="muted" style={{ margin: 0 }}>
-                {caps.length > 0 ? `Capped at up to +${pct(Math.max(...caps))}` : "No cap on offer right now"}
-              </p>
-              <Link href={`/buy/${asset.symbol}`}>
-                <button className="big">Buy {asset.symbol} with a buffer</button>
-              </Link>
-              <Attribution />
-            </Card>
-          );
-        })}
+              {quote && !error ? <div className="pair terms">
+                <div>Loss buffer<strong>{pct(quote.bufferBps)}</strong></div>
+                <div>Gain cap<strong>+{pct(quote.capBps)}</strong></div>
+              </div> : <p className="muted">Waiting for a current offer.</p>}
+              <Link className="big" href={"/buy/"+asset.symbol}>{configured() ? "Buy" : "Try"} {asset.symbol} with a buffer</Link>
+              {configured() && <Attribution />}
+            </Card>;
+          })}
+        </div>
       </div>
-      <p className="muted" style={{ maxWidth: "40rem", textAlign: "center", margin: 0 }}>
-        The other side is a pool that sets aside your largest possible gain the moment you buy, so it can always pay.{" "}
-        <Link href="/how">How it works and what can go wrong</Link>.
-      </p>
+      <Link className="more" href="/how">Compare terms, volatility and risks ↗</Link>
     </Shell>
   );
 }

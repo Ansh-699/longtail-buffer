@@ -2,29 +2,41 @@
 
 import { CONSTANTS, poolNav } from "@/clients/buffer/src/index.ts";
 import { Attribution, Card, Shell } from "@/components/ui.tsx";
-import { BUFFER_CONFIG } from "@/features/buffer/config.ts";
-import { DAY, pct, usd } from "@/features/buffer/model.ts";
+import { usePractice } from "@/components/practice-provider.tsx";
+import { balances, initial, sampleTerms } from "@/features/buffer/practice.ts";
+import { BUFFER_CONFIG, configured } from "@/features/buffer/config.ts";
+import { DAY, freshPoolMark, pct, usd } from "@/features/buffer/model.ts";
 import { useNow, usePolled, useRollup } from "@/features/buffer/use-buffer.ts";
 
 const STATES = ["free", "open", "sampling", "settled", "returned"];
 
 export default function Status() {
+  if (!configured()) return <PracticeStatus />;
+  return <Live />;
+}
+
+function Live() {
   const { data: rollup, error } = useRollup(null);
   const now = useNow();
   const service = usePolled<Record<string, unknown> | null>(
-    async () => (BUFFER_CONFIG.statusUrl ? ((await (await fetch(BUFFER_CONFIG.statusUrl)).json()) as Record<string, unknown>) : null),
+    async () => {
+      const response = await fetch(BUFFER_CONFIG.statusUrl, { cache: "no-store", signal: AbortSignal.timeout(8000) });
+      if (!response.ok) throw Error("Service unavailable");
+      return response.json();
+    },
     10_000,
-    BUFFER_CONFIG.statusUrl,
+    BUFFER_CONFIG.statusUrl, !!BUFFER_CONFIG.statusUrl,
   );
   const board = rollup?.board ?? null;
   const listed = (rollup?.table?.series ?? []).map((series, slot) => ({ series, slot })).filter(({ series }) => series.state !== CONSTANTS.SERIES_FREE);
-  const nav = rollup?.pool && board ? poolNav(rollup.pool, board) : null;
+  const nav = rollup?.pool && board && !error && freshPoolMark(rollup.pool, board, now) ? poolNav(rollup.pool, board) : null;
 
   return (
     <Shell>
+      <div className="intro"><h1>Market status</h1><p>Latest prices, series and pool capacity on {BUFFER_CONFIG.cluster}.</p></div>
       <Card title="Prices on the board" wide>
         {error && <p className="error">{error}</p>}
-        <table>
+        <div className="scroll"><table>
           <thead>
             <tr>
               <th>Asset</th>
@@ -42,19 +54,19 @@ export default function Status() {
                 <tr key={asset.symbol}>
                   <td>{asset.symbol}</td>
                   <td className="num">{entry && entry.price > 0n ? `$${usd(entry.price)}` : "none"}</td>
-                  <td className={age !== null && age <= CONSTANTS.MAX_PRICE_AGE ? "num" : "num error"}>{age === null ? "-" : `${age} s`}</td>
+                  <td className={age !== null && Math.abs(age) <= CONSTANTS.MAX_PRICE_AGE ? "num" : "num error"}>{age === null ? "-" : `${age} s`}</td>
                   <td className="num">{entry ? pct(entry.volBps) : "-"}</td>
                   <td className="num">{entry ? entry.sequence.toString() : "-"}</td>
                 </tr>
               );
             })}
           </tbody>
-        </table>
+        </table></div>
         <p className="muted">A price older than {CONSTANTS.MAX_PRICE_AGE} seconds cannot be bought on.</p>
         <Attribution />
       </Card>
       <Card title="Series" wide>
-        <table>
+        <div className="scroll"><table>
           <thead>
             <tr>
               <th>Slot</th>
@@ -92,7 +104,7 @@ export default function Status() {
               </tr>
             )}
           </tbody>
-        </table>
+        </table></div>
         <Attribution />
       </Card>
       <Card title="Pool">
@@ -110,12 +122,47 @@ export default function Status() {
         </div>
         <Attribution />
       </Card>
-      {service.data && (
+      {service.error && <p role="alert">Service diagnostics are unavailable.</p>}
+      {!service.error && service.data && (
         <Card title="Service" wide>
-          <pre style={{ margin: 0, overflow: "auto", fontSize: "0.8rem" }}>{JSON.stringify(service.data, null, 2)}</pre>
+          <details><summary>View service readings</summary><pre style={{ margin: 0, overflow: "auto", fontSize: "0.8rem" }}>{JSON.stringify(service.data, null, 2)}</pre></details>
           <Attribution />
         </Card>
       )}
     </Shell>
   );
+}
+
+function PracticeStatus() {
+  const { state } = usePractice()!;
+  const { locked, escrow, available } = balances(state);
+  const total = state.cash + state.wallet + escrow + state.pool;
+  const balanced = total === initial.cash + initial.wallet + initial.pool;
+  return <Shell>
+    <div className="intro"><h1>Practice status</h1><p>Check where each test dollar went. These figures update as you use this tab.</p></div>
+    <div className="desk">
+      <Card title="Capital check" wide>
+        <div className="row"><strong className="headline">${usd(total)}</strong>
+          <span role="status" className={balanced ? "pill" : "error"}>{balanced ? "Balanced" : "Mismatch"}</span></div>
+        {([
+          ["Wallet", state.wallet], ["Available cash", state.cash], ["Buyer principal held", escrow],
+          ["Pool reserves for gains", locked], ["Unreserved pool cash", available],
+        ] as const).map(([label, value]) => <div key={label} className="row entry"><span>{label}</span><strong>${usd(value)}</strong></div>)}
+        <p className="muted">The starting total includes $10,000 in the pool and $1,000 each in your wallet and account. Payouts move cash between them.</p>
+      </Card>
+      <div className="stack">
+        <Card title="Position limits">
+          <div className="row">Open positions<strong>{state.open.length} / {CONSTANTS.MAX_POSITIONS}</strong></div>
+          <div className="row">Exit requests<strong>{state.open.filter(p => p.exiting).length}</strong></div>
+          <div className="row">Pool utilization<strong>{pct(Number(locked * 10000n / state.pool))} / 80%</strong></div>
+        </Card>
+        <Card title="30-day examples">
+          {BUFFER_CONFIG.assets.map(({symbol}) => <div key={symbol} className="row"><strong>{symbol}</strong>
+            <span>{pct(sampleTerms[symbol].buffer)} buffer · {pct(sampleTerms[symbol].cap)} cap</span>
+          </div>)}
+          <p className="muted">Practice uses fixed terms. There is no live price feed or connected wallet.</p>
+        </Card>
+      </div>
+    </div>
+  </Shell>;
 }

@@ -110,3 +110,5 @@ On the keyless public API the service polls once a minute, which leaves the boar
 ## The hedge
 
 Not a cost of this repository yet: the hedger trades a paper venue. A live hedge needs margin at a perp venue of roughly the pool's open notional times the average delta (0.4 to 0.5 of notional for a fresh book), and pays that venue's fees and funding. The backtest charged 5 bps a trade and no funding.
+
+With `CG_STREAM=1`, the 30 s REST check costs 86,400 calls per 30 days. Add 1,440 chart calls and an estimated 77,760 streaming credits for two prices and a heartbeat every ten seconds at 0.1 credits each. That totals **165,600** before the web proxy, token cross-check or funding. The client charges actual frames to the same budget as REST. Reserve headroom for reconnects, faster updates and other products sharing a key.

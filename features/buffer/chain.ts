@@ -1,6 +1,6 @@
 /** Reads and writes: Solana for custody, the rollup for everything else. */
-import { address, createSolanaRpc, type Address, type Instruction } from "@solana/kit";
-import { buildTransaction, execute, fetchAccounts, tryDecode, type Executed, type SigningWallet } from "rollup-kit-web";
+import { address, createSolanaRpc, getAddressDecoder, type Address, type Instruction } from "@solana/kit";
+import { buildTransaction, confirmSignature, execute, fetchAccounts, TOKEN_PROGRAM_ID, tryDecode, type Executed, type SigningWallet } from "rollup-kit-web";
 
 import * as buffer from "@/clients/buffer/src/index.ts";
 import { BUFFER_CONFIG, chain, configured } from "./config.ts";
@@ -20,12 +20,23 @@ export function program(): Promise<buffer.BufferProgram> {
 export interface Base {
   /** USDC in the wallet, in atoms. */
   usdc: bigint;
+  /** A valid, initialized USDC destination can have a zero balance. */
+  payoutReady: boolean;
   receipt: buffer.Receipt | null;
-  /** Roles, fees and limits; read once and kept. */
+  /** Roles, fees and limits; read on each poll. */
   config: buffer.Config | null;
 }
 
-let configCache: buffer.Config | null = null;
+/** The canonical address is requested by fetchBase. Check the SPL account
+ * itself too, since closed or frozen accounts cannot receive a withdrawal. */
+export function payoutBalance(token: { owner: string; data: Uint8Array } | null | undefined, mint: string, owner: string | null): bigint | null {
+  if (!owner || token?.owner !== TOKEN_PROGRAM_ID || token.data.length !== 165 || token.data[108] !== 1) return null;
+  const decoder = getAddressDecoder();
+  const data = token.data;
+  if (decoder.decode(data.slice(0, 32)) !== mint || decoder.decode(data.slice(32, 64)) !== owner) return null;
+  return new DataView(data.buffer, data.byteOffset).getBigUint64(64, true);
+}
+
 
 export async function fetchBase(owner: string | null): Promise<Base> {
   const p = await program();
@@ -35,13 +46,12 @@ export async function fetchBase(owner: string | null): Promise<Base> {
     keys.push(user.receipt, await p.token(address(owner)));
   }
   const [config, receipt, token] = await fetchAccounts(l1, keys);
-  configCache = tryDecode(config, buffer.decodeConfig) ?? configCache;
-  const data = token?.data;
+  const balance = payoutBalance(token, p.mint, owner);
   return {
-    // An SPL token account keeps its amount at byte 64.
-    usdc: data && data.length >= 72 ? new DataView(data.buffer, data.byteOffset).getBigUint64(64, true) : 0n,
+    usdc: balance ?? 0n,
+    payoutReady: balance !== null,
     receipt: tryDecode(receipt, buffer.decodeReceipt),
-    config: configCache,
+    config: tryDecode(config, buffer.decodeConfig),
   };
 }
 
@@ -122,5 +132,5 @@ export async function sendRelayed(wallet: SigningWallet, token: string | null, b
   });
   const body = (await response.json().catch(() => ({}))) as { signature?: string; error?: string };
   if (!response.ok || !body.signature) throw new Error(body.error ?? `The relayer refused the transaction (HTTP ${response.status}).`);
-  return { signature: body.signature, ms: Math.round(performance.now() - started) };
+  return confirmSignature(l1, body.signature, { started, explain });
 }

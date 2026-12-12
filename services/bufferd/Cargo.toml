@@ -8,7 +8,7 @@ description = "Buffer's service: reporter, quoter, keeper, hedger, status endpoi
 
 # Same versions and features as feed-kit, so one build of each is shared.
 [dependencies]
-feed-kit = { path = "../../../rollup-kit/crates/feed-kit" }
+feed-kit = { path = "../../../rollup-kit/crates/feed-kit", features = ["ws"] }
 # The on-chain program as a library: the service reads accounts with its
 # layouts and bounds what it sends with its own checks.
 buffer = { path = "../../programs/buffer" }

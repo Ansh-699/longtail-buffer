@@ -3,7 +3,7 @@
 // With --send it signs with the keypair files the user names.
 import { address, generateKeyPairSigner } from "@solana/kit";
 import { withFreshNonce } from "rollup-kit-web";
-import { accountBytes, loadSigner, options, send } from "rollup-kit-web/scripts";
+import { accountBytes, banner, loadSigner, options, send } from "rollup-kit-web/scripts";
 
 import { BufferProgram, decodeCheckpoint, decodeSeriesTable } from "../clients/buffer/src/index.ts";
 
@@ -17,12 +17,31 @@ export const ZERO = address("11111111111111111111111111111111");
 export async function setup(spec = {}) {
   const o = options({ program: process.env.BUFFER_PROGRAM_ID, mint: process.env.BUFFER_MINT, ...spec });
   if (o.send && !(o.program && o.mint && o.validator)) throw new Error("--send needs --program, --mint and --validator (or BUFFER_PROGRAM_ID, BUFFER_MINT, VALIDATOR)");
+  // The devnet flow always uses a rollup. Build its full account lists
+  // with the local validator's public identity in a keyless dry run.
+  if (!o.send && !o.validator) o.validator = "mAGicPQYBMvcYveUZA5F5UNNwyHvfYh5xkLS2Fr1mev";
   const program = await BufferProgram.at(
     address(o.program ?? "BufferProgram1111111111111111111111111111111"),
     address(o.mint ?? "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"),
     o.validator ? address(o.validator) : ZERO,
   );
   return { o, program };
+}
+
+/** Avoid printing credentials carried in RPC paths or query strings. */
+export function scriptBanner(o, title) {
+  banner({ ...o, l1: new URL(o.l1).origin, er: new URL(o.er).origin }, title);
+}
+
+/** Delegations and commits are asynchronous, even after signature confirmation. */
+export async function waitFor(label, read, timeoutMs = 90_000) {
+  const deadline = Date.now() + timeoutMs;
+  do {
+    const value = await read();
+    if (value) return value;
+    if (Date.now() >= deadline) throw new Error(`Timed out waiting for ${label}`);
+    await new Promise((resolve) => setTimeout(resolve, 1_000));
+  } while (true);
 }
 
 /** The signer for `--<name> <keypair file>` when sending; a throwaway one in a dry run, so no key file is read. */

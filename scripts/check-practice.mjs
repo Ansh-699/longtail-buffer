@@ -1,0 +1,99 @@
+// Run against a build without a program ID or mint. Requires Playwright and Chrome.
+import assert from "node:assert/strict";
+import { chromium } from "playwright";
+import { mkdirSync } from "node:fs";
+import { join } from "node:path";
+const browser = await chromium.launch({ channel: "chrome" });
+const baseURL = process.argv[2] ?? "http://127.0.0.1:3917";
+const capture = process.env.CAPTURE_DIR;
+if (capture) mkdirSync(capture, { recursive: true });
+try {
+  for (const width of [1440, 375]) {
+    const page = await browser.newPage({ baseURL, viewport: { width, height: 900 } });
+    page.setDefaultTimeout(10000);
+    const errors = [];
+    await page.route("**/*", route => {
+      if (new URL(route.request().url()).origin === new URL(baseURL).origin) return route.continue();
+      errors.push("External request in practice");
+      return route.abort();
+    });
+    page.on("pageerror", (e) => errors.push(e.message));
+    const shot = async (name) => {
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), name + " overflows");
+      if (capture && width === 375 && name === "home") await page.screenshot({path: join(capture, "mobile.png"),fullPage:true});
+      if (capture && width === 1440) await page.screenshot({ path: join(capture, name + ".png"), fullPage: true });
+    };
+    await page.goto("/");
+    await shot("home");
+    for (const [asset, downside, upside] of [["SOL", "90.00", "111.20"], ["BTC", "85.00", "105.30"]]) {
+      await page.getByRole("link", { name: "Try " + asset + " with a buffer" }).click();
+      const open = page.getByRole("button", { name: "Open sample position" });
+      await open.waitFor();
+      if (asset === "SOL") await shot("buy-sol");
+      const amount = page.getByLabel("Amount in test USDC");
+      for (const invalid of ["10,00", "19.99", "1.2345678"]) {
+        await amount.fill(invalid);
+        assert.ok(await open.isDisabled());
+      }
+      await amount.fill("100");
+      await open.click();
+      assert.ok((await page.getByRole("status").filter({ hasText: "Estimated payout" }).innerText()).includes("$" + downside));
+      await page.getByRole("slider").press("End");
+      await page.getByRole("button", { name: "Settle at this price" }).click();
+      assert.ok((await page.getByRole("status").filter({ hasText: "Settled" }).innerText()).includes("$" + upside));
+      assert.ok(await page.getByRole("slider").isDisabled());
+      await page.getByRole("button", { name: "Try another amount" }).click();
+      assert.ok(await open.isEnabled());
+      await page.getByRole("link", { name: "Choose a different asset" }).click();
+    }
+    const click = (name) => page.getByRole("button", {name, exact:true}).click();
+    const navigate = (name) => page.getByRole("navigation").getByRole("link", {name, exact:true}).click();
+    await page.getByRole("link", {name:"Try SOL with a buffer"}).click();
+    await click("Open sample position");
+    await navigate("Positions");
+    await click("Request early exit");
+    await page.reload();
+    await page.getByRole("button", {name:"Cancel exit"}).waitFor();
+    await shot("positions");
+    await click("Cancel exit");
+    await page.getByRole("link", {name:"Review payout"}).click();
+    await page.getByRole("button", {name:"Settle at this price"}).waitFor();
+    await navigate("Positions");
+    await click("Request early exit");
+    await click("Fill exit");
+    await page.getByText("Exited SOL", {exact:true}).waitFor();
+    const cash = await page.locator(".balance").innerText();
+    await click("Deposit cash");
+    assert.notEqual(await page.locator(".balance").innerText(),cash);
+    await page.getByRole("radio",{name:"Withdraw"}).click();
+    await click("Withdraw cash");
+    assert.equal(await page.locator(".balance").innerText(),cash);
+    await navigate("Earn");
+    await click("Add to pool");
+    await shot("earn");
+    await click("Request redemption");
+    await click("Skip the practice delay and redeem");
+    assert.equal(await page.locator(".balance").innerText(),cash);
+    await navigate("How it works");
+    await page.getByLabel("Example underlying").waitFor();
+    await shot("how");
+    await page.getByLabel("Example underlying").selectOption("TSLA");
+    await page.getByRole("slider",{name:/Annual volatility/}).press("Home");
+    await page.getByText(/modeled cap is below/).waitFor();
+    await navigate("Status");
+    await page.getByText("Balanced",{exact:true}).waitFor();
+    assert.equal(await page.locator(".headline").innerText(),"$12,000.00");
+    await shot("status");
+    await navigate("Positions");
+    page.once("dialog", dialog => dialog.accept());
+    await click("Reset practice");
+    await page.reload();
+    await page.getByText("Practice · $1,000.00").waitFor();
+    assert.equal(await page.getByText("Exited SOL").count(),0);
+    assert.deepEqual(errors, []);
+    await page.close();
+    console.log("PASS practice on SOL and BTC at " + width + "px");
+  }
+} finally {
+  await browser.close();
+}
