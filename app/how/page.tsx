@@ -10,18 +10,18 @@ export default function How() {
       </div>
       <Compare />
       <Card title="Step by step" wide>
-        <div className="prose" style={{ maxWidth: "none" }}>
-          <p>1. On a configured network, sign in by email and connect an embedded Solana wallet.</p>
-          <p>2. Deposit USDC from that wallet with one signature. USDC stays in a vault on Solana that only the program can move.</p>
-          <p>3. Choose SOL with a 10% buffer or bitcoin with a 5% buffer. The gain cap moves with the market until you buy. Your cap is then fixed.</p>
-          <p>4. The pool sets aside your largest possible gain at that moment. It cannot owe you more than it holds for you.</p>
-          <p>5. You can ask to exit early. The pool fills at its estimate of the position&apos;s value if that meets your minimum.</p>
-          <p>6. At 16:00 UTC on the last day the price is averaged over the final 30 minutes and the position settles into cash by itself.</p>
-          <p>7. Withdraw to your wallet. Money you deposited is paid at once. Gains, and a second withdrawal before the next checkpoint, are paid after that checkpoint. The target interval is one hour.</p>
-        </div>
+        <ol className="steps">
+          <li>On a configured network, sign in by email and connect an embedded Solana wallet.</li>
+          <li>Deposit USDC from that wallet with one signature. USDC stays in a vault on Solana that only the program can move.</li>
+          <li>Choose SOL with a 10% buffer or bitcoin with a 5% buffer. The gain cap moves with the market until you buy. Your cap is then fixed.</li>
+          <li>The pool sets aside your largest possible gain at that moment. It cannot owe you more than it holds for you.</li>
+          <li>You can ask to exit early. The pool fills at its estimate of the position&apos;s value if that meets your minimum.</li>
+          <li>At 16:00 UTC on the last day the price is averaged over the final 30 minutes and the position settles into cash by itself.</li>
+          <li>Withdraw to your wallet. Money you deposited is paid at once. Gains, and a second withdrawal before the next checkpoint, are paid after that checkpoint. The target interval is one hour.</li>
+        </ol>
       </Card>
       <Card title="What can go wrong" wide>
-        <div className="prose" style={{ maxWidth: "none" }}>
+        <div className="risks">
           <p>
             <strong>You can lose money.</strong> If the asset falls further than the buffer, you take the loss beyond it. At a 10% buffer a 40% fall costs you 30%.
           </p>

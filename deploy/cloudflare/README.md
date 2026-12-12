@@ -6,10 +6,10 @@ All seven practice pages serve their prebuilt HTML and Next.js navigation payloa
 
 ## Rebuild and verify locally
 
-From this directory, use a trusted release directory containing `buffer-practice.zip` and `SHA256SUMS`. The checksum check runs before replacing the generated `public/` directory. Only the web assets are staged.
+Install the pinned rollup-kit and app dependencies as described in the repository README. From this directory, run the commands below with Node 24 and Python 3 available. The preparation script runs a production build with public wallet and chain settings cleared, runs the bundle checks and starts a temporary loopback server. It validates every practice page and navigation response before replacing the generated `public/` directory. The browser loads Manrope from the same Worker. Its SIL Open Font License is served at `/OFL.txt`.
 
 ```sh
-python3 prepare.py ../../../releases
+python3 prepare.py
 WRANGLER_SEND_METRICS=false wrangler dev --local --config wrangler.json --ip 127.0.0.1 --port 8922
 ```
 

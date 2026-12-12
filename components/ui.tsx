@@ -34,7 +34,15 @@ export function Shell({ children, cash }: { children: React.ReactNode; cash?: bi
     <>
       <header className="top">
         <Link href="/" className="brand">
-          <svg aria-hidden="true" width="32" height="32" viewBox="0 0 32 32" fill="none"><path d="M2 10 16 3l14 7-14 7z" fill="currentColor"/><path d="m3 16 13 6.5L29 16M3 22l13 6.5L29 22" stroke="currentColor" strokeWidth="3.5" strokeLinejoin="round"/></svg>
+          <svg aria-hidden="true" width="36" height="38" viewBox="0 0 36 38">
+            <defs>
+              <linearGradient id="jade" x1="0" x2=".95" y1="0" y2=".5"><stop stopColor="#82ead0"/><stop offset="1" stopColor="#10b298"/></linearGradient>
+              <path id="slab" d="M3 8Q1 9.2 3 10.5L16 17Q18 18 20 17L33 10.5Q35 9.2 33 8L20 1.5Q18 .5 16 1.5Z"/>
+            </defs>
+            <use href="#slab" y="17" fill="#083a39"/>
+            <use href="#slab" y="9" fill="#08796c"/>
+            <use href="#slab" y="1" fill="url(#jade)"/>
+          </svg>
           Buffer
         </Link>
         <nav>
@@ -45,7 +53,13 @@ export function Shell({ children, cash }: { children: React.ReactNode; cash?: bi
           ))}
         </nav>
         <div className="who">
-          {!configured() ? <Link className="balance" href="/positions">Practice · ${usd(practice?.state.cash ?? 0n)}</Link> : account.authenticated ? (
+          {!configured() ? <Link className="balance" href="/positions">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true">
+              <path d="M19 7V4a1 1 0 0 0-1-1L5 5a2 2 0 0 0-2 2v11a2 2 0 0 0 2 2h15a1 1 0 0 0 1-1V8a1 1 0 0 0-1-1H3"/>
+              <path d="M21 11h-5a2.5 2.5 0 0 0 0 5h5"/>
+            </svg>
+            Practice · ${usd(practice?.state.cash ?? 0n)}
+          </Link> : account.authenticated ? (
             <>
               {cash !== null && cash !== undefined && <span className="num">${usd(cash)}</span>}
               <button className="quiet" onClick={() => void account.logout()} title={account.label ?? undefined}>
@@ -59,11 +73,9 @@ export function Shell({ children, cash }: { children: React.ReactNode; cash?: bi
           )}
         </div>
       </header>
-      <main>
-        {!configured() && (
-          <p className="notice" role="status">
-            Practice mode. All amounts are simulated. No wallet or real funds are used.
-          </p>
+      <main className={path === "/" ? "home" : undefined}>
+        {!configured() && path !== "/" && (
+          <PracticeNotice />
         )}
         {configured() && account.authenticated && account.ready && !account.address && (
           <p role="status" className="notice">Waiting for the embedded Solana wallet. Transfers and orders are unavailable until it connects.</p>
@@ -77,6 +89,10 @@ export function Shell({ children, cash }: { children: React.ReactNode; cash?: bi
       </footer>
     </>
   );
+}
+
+export function PracticeNotice() {
+  return <p className="notice" role="status">Practice mode. All amounts are simulated. No wallet or real funds are used.</p>;
 }
 
 /** The CoinGecko API page and the GeckoTerminal site, as the attribution links them. */

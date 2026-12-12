@@ -1,11 +1,12 @@
 "use client";
 
-import { useState } from "react";
+import { useId, useState } from "react";
 import { payoff, payoffAtoms } from "@/clients/buffer/src/index.ts";
 import { payoffCurve, pct, usd } from "@/features/buffer/model.ts";
 import { modelCap } from "@/features/buffer/practice.ts";
 
 export function PayoffDiagram({ bufferBps, capBps, move = 0 }: { bufferBps: number; capBps: number; move?: number }) {
+  const gradientId = useId();
   const span = Math.max(40, Math.abs(move), Math.ceil(capBps / 100 + 10));
   const x = (n: number) => 247 + n / span * 212;
   const y = (n: number) => 117 - n / span * 92;
@@ -13,18 +14,26 @@ export function PayoffDiagram({ bufferBps, capBps, move = 0 }: { bufferBps: numb
     x((a - 1) * 100) + "," + y((b - 1) * 100)).join(" ");
   const gain = (payoff(1 + move / 100, bufferBps / 1e4, capBps / 1e4) - 1) * 100;
   return <svg className="payoff" viewBox="-11 -4 504 252" role="img" aria-label={"Expiry return for a " + pct(bufferBps) + " buffer and " + pct(capBps) + " gain cap"}>
+    <defs>
+      <linearGradient id={gradientId} x1="0" y1="0" x2="0" y2="1">
+        <stop stopColor="#47d8be" stopOpacity=".25" />
+        <stop offset="1" stopColor="#47d8be" stopOpacity="0" />
+      </linearGradient>
+    </defs>
     <rect x={x(-bufferBps / 100)} y="16" width={x(0) - x(-bufferBps / 100)} height="201" fill="var(--shade)" />
     {[-span, -span / 2, 0, span / 2, span].map(n => <g key={n}>
       <line className="axis" x1={x(-span)} y1={y(n)} x2={x(span)} y2={y(n)} strokeDasharray={n ? "3 4" : undefined} />
       <text x="29" y={y(n)+4} textAnchor="end">{n}%</text>
       <text x={x(n)} y="233" textAnchor="middle">{n > 0 ? "+" : ""}{n}%</text>
     </g>)}
+    <polygon fill={`url(#${gradientId})`} points={`${points} ${x(span)},217 ${x(-span)},217`} />
     <line className="asset" x1={x(-span)} x2={x(span)} y1={y(-span)} y2={y(span)} />
     <polyline className="line" points={points} />
     <text className="annotation" x={x(span)-4} y={y(capBps / 100)-9} textAnchor="end">Cap +{pct(capBps)}</text>
     <text className="annotation" x={x(-bufferBps / 200)} y="12" textAnchor="middle">{pct(bufferBps)} buffer</text>
     <line x1={x(move)} x2={x(move)} y1={y(gain)} y2={217} stroke="var(--accent)" strokeDasharray="3 4"/>
     <circle cx={x(move)} cy={y(move)} r="4" fill="var(--muted)" />
+    <circle cx={x(move)} cy={y(gain)} r="11" fill="var(--accent)" opacity=".15" />
     <circle cx={x(move)} cy={y(gain)} r="6" stroke="var(--card)" strokeWidth="2.5" fill="var(--accent)" />
   </svg>;
 }
@@ -35,14 +44,23 @@ export function Scenario({symbol, buffer, cap, amount, move, change, settled = f
   const payout = payoffAtoms(BigInt(100 + move), 100n, amount, buffer, cap);
   const holding = amount * BigInt(100 + move) / 100n;
   return <div className="scenario">
-    <div className="row"><span className="legend">With Buffer</span><span className="legend raw">Holding {symbol}</span></div>
-    <PayoffDiagram bufferBps={buffer} capBps={cap} move={move} />
-    <label><span className="row"><span>{symbol} change at expiry</span><strong className="num">{move > 0 ? "+" : ""}{move}%</strong></span>
-      <input type="range" min="-100" max="100" value={move} disabled={settled} onChange={e => change(e.target.valueAsNumber)} />
-    </label>
-    <div className="comparison num">
-      <div role="status">{settled ? "Settled" : "Estimated payout"}<strong>${usd(payout)}</strong></div>
-      <div>Holding {symbol}<strong>${usd(holding)}</strong></div>
+    <div className="chart">
+      <div className="legendRow"><span className="legend">With Buffer</span><span className="legend raw">Holding {symbol}</span></div>
+      <PayoffDiagram bufferBps={buffer} capBps={cap} move={move} />
+    </div>
+    <div className="controls">
+      <label><span className="row"><span>{symbol} change at expiry</span><strong className="num">{move > 0 ? "+" : ""}{move}%</strong></span>
+        <input type="range" min="-100" max="100" value={move} disabled={settled} onChange={e => change(e.target.valueAsNumber)} />
+      </label>
+      {!settled && <div className="presets" role="group" aria-label="Price scenarios">
+        {[-40, -20, -5, 0, 20, 40].map(n => <button type="button" key={n} aria-pressed={move === n} onClick={() => change(n)}>{n > 0 ? "+" : ""}{n}%</button>)}
+      </div>}
+      <div className="comparison num">
+        <div role="status">{settled ? "Settled" : "Estimated payout"}<strong>${usd(payout)}</strong></div>
+        <div>Holding {symbol}<strong>${usd(holding)}</strong></div>
+      </div>
+      <p className="insight">{payout === holding ? "Both choices pay the same at this price." :
+        `With Buffer, you get $${usd(payout > holding ? payout - holding : holding - payout)} ${payout > holding ? "more" : "less"} than holding ${symbol}.`}</p>
     </div>
   </div>;
 }

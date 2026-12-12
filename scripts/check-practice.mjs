@@ -24,7 +24,36 @@ try {
       if (capture && width === 1440) await page.screenshot({ path: join(capture, name + ".png"), fullPage: true });
     };
     await page.goto("/");
+    // Wait for hydration and the first painted coin. The canvas is decorative,
+    // and its frame loop should stop both on request and for reduced motion.
+    await page.waitForFunction(() => {
+      const canvas = document.querySelector(".sculpture canvas");
+      return canvas?.getContext("2d")?.getImageData(canvas.width / 2, canvas.height / 4, 1, 1).data[3] > 0;
+    });
+    await page.evaluate(() => document.fonts.ready);
     await shot("home");
+    const frame = () => page.locator(".sculpture canvas").evaluate(canvas => canvas.toDataURL());
+    const waitFrames = () => page.evaluate(() => new Promise(done =>
+      requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(() => done())))));
+    await page.getByRole("button", { name: "Pause animation" }).click();
+    await waitFrames();
+    const paused = await frame();
+    await waitFrames();
+    assert.equal(await frame() === paused, true, "pause freezes the sculpture");
+    await page.getByRole("button", { name: "Play animation" }).click();
+    await waitFrames();
+    assert.equal(await frame() !== paused, true, "animation resumes");
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await waitFrames();
+    const still = await frame();
+    await waitFrames();
+    assert.equal(await frame() === still, true, "reduced motion freezes the sculpture");
+    await page.getByRole("button", { name: "BTC", exact: true }).click();
+    await waitFrames();
+    assert.equal(await frame() !== still, true, "asset changes still update a paused model");
+    await page.getByRole("button", { name: "-5%", exact: true }).click();
+    await page.getByText("With Buffer, you get $5.00 more than holding BTC.").waitFor();
+    await page.emulateMedia({ reducedMotion: "no-preference" });
     for (const [asset, downside, upside] of [["SOL", "90.00", "111.20"], ["BTC", "85.00", "105.30"]]) {
       await page.getByRole("link", { name: "Try " + asset + " with a buffer" }).click();
       const open = page.getByRole("button", { name: "Open sample position" });

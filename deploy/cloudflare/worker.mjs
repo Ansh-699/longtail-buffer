@@ -20,7 +20,9 @@ export default {
     const rsc = page && (request.headers.get("RSC") === "1" || url.searchParams.has("_rsc"));
     if (page) {
       url.pathname = (path === "/" ? "/index" : path) + (rsc ? ".rsc" : ".html");
-    } else if (/^\/_next\/static\/[\w.\/\[\]-]+\.(js|css)$/.test(path) && !path.includes("..")) {
+    } else if (path === "/OFL.txt") {
+      url.pathname = path;
+    } else if (/^\/_next\/static\/[\w.\/\[\]-]+\.(js|css|woff2)$/.test(path) && !path.includes("..")) {
       // Match the asset binding’s canonical URL for Expo and Next.js chunk names.
       url.pathname = path.split("/").map(encodeURIComponent).join("/");
     } else {

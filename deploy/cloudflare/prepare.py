@@ -1,35 +1,95 @@
-"""Rebuild one Worker public directory from a verified practice release."""
-from hashlib import sha256
-from pathlib import Path, PurePosixPath
-from stat import S_ISLNK
-from tempfile import TemporaryDirectory
-from zipfile import ZipFile
+"""Build the practice site from this checkout, including its navigation payloads."""
+import http.client
+import os
+from pathlib import Path
 import shutil
-import sys
+import socket
+import subprocess
+import tempfile
+import time
 
 base = Path(__file__).resolve().parent
-release = Path(sys.argv[1]) if len(sys.argv) > 1 else base.parents[2] / 'releases'
-name = 'buffer-practice.zip'
-prefix = 'buffer-practice/site/'
-expected = {row.split()[1]: row.split()[0] for row in (release/'SHA256SUMS').read_text().splitlines()}[name]
-if sha256((release / name).read_bytes()).hexdigest() != expected:
-    sys.exit('Release checksum mismatch for ' + name)
-with TemporaryDirectory(dir=base) as stage, ZipFile(release / name) as z:
-    out = Path(stage) / 'public'
-    count = 0
-    for member in z.infolist():
-        if not member.filename.startswith(prefix) or member.is_dir():
+root = base.parents[1]
+routes = ["/", "/buy/SOL", "/buy/BTC", "/how", "/status", "/earn", "/positions"]
+# Next.js reads dotenv files even when invoked with a clean environment.
+# Explicitly clear public configuration to keep the preview in practice mode.
+env = {
+    "PATH": os.environ["PATH"], "HOME": os.environ["HOME"],
+    "NEXT_TELEMETRY_DISABLED": "1", "CIRCLE_NODE_TOTAL": "2",
+    **{"NEXT_PUBLIC_" + name: "" for name in (
+        "PRIVY_APP_ID", "BUFFER_PROGRAM_ID", "BUFFER_MINT", "MAGICBLOCK_VALIDATOR",
+        "CLUSTER", "L1_RPC_URL", "ER_RPC_URL", "BUFFERD_STATUS_URL", "ENABLE_FAUCET",
+    )},
+}
+next_cli = root / "node_modules/.bin/next"
+subprocess.run([next_cli, "build", "--webpack"], check=True, cwd=root, env=env)
+subprocess.run(["bash", "scripts/check-bundle.sh"], check=True, cwd=root, env=env)
+
+
+def capture(folder):
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+    server = subprocess.Popen(
+        [next_cli, "start", "-H", "127.0.0.1", "-p", str(port)], cwd=root, env=env
+    )
+    try:
+        for _ in range(120):
+            if server.poll() is not None:
+                raise RuntimeError("Next.js exited before capture")
+            try:
+                with socket.create_connection(("127.0.0.1", port), timeout=1):
+                    break
+            except OSError:
+                time.sleep(.25)
+        else:
+            raise TimeoutError("Next.js failed to start")
+        for route in routes:
+            for suffix, url, headers, mime in [
+                ("html", route, {}, "text/html"),
+                ("rsc", route + "?_rsc", {"RSC": "1"}, "text/x-component"),
+            ]:
+                connection = http.client.HTTPConnection("127.0.0.1", port, timeout=20)
+                try:
+                    connection.request("GET", url, headers=headers)
+                    response = connection.getresponse()
+                    data = response.read()
+                    if (response.status != 200 or not response.getheader("Content-Type", "").startswith(mime)
+                            or len(data) < 1500 or b"NEXT_HTTP_ERROR_FALLBACK" in data):
+                        raise ValueError(f"Invalid {suffix} payload for {route}")
+                    if suffix == "html" and b"Practice mode." not in data:
+                        raise ValueError(f"Missing practice disclosure on {route}")
+                    path = folder / ((route[1:] or "index") + "." + suffix)
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_bytes(data)
+                finally:
+                    connection.close()
+    finally:
+        server.terminate()
+        try:
+            server.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            server.kill()
+            server.wait()
+
+
+with tempfile.TemporaryDirectory(dir=base) as stage:
+    public = Path(stage) / "public"
+    capture(public)
+    static = root / ".next/static"
+    for asset in static.rglob("*"):
+        if asset.is_symlink():
+            raise ValueError(f"Symlink in static directory: {asset}")
+        if not asset.is_file():
             continue
-        path = PurePosixPath(member.filename[len(prefix):])
-        if (path.is_absolute() or '..' in path.parts or '\\' in str(path) or S_ISLNK(member.external_attr >> 16)
-            or path.suffix not in ('.html', '.js', '.css', '.rsc')):
-            sys.exit('Unexpected asset ' + str(path))
-        file = out / path
-        file.parent.mkdir(parents=True, exist_ok=True)
-        with file.open('xb') as f: f.write(z.read(member))
-        count += 1
-    if not (out/'index.html').is_file(): sys.exit('Missing entry page')
-    if (base/'public').exists():
-        shutil.rmtree(base/'public')
-    out.rename(base/'public')
-    print(f'Buffer: {count} assets staged from {name} ({expected})')
+        if asset.suffix not in {".js", ".css", ".woff2"}:
+            raise ValueError(f"Unexpected asset: {asset}")
+        target = public / "_next/static" / asset.relative_to(static)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(asset, target)
+    shutil.copyfile(root / "app/fonts/OFL.txt", public / "OFL.txt")
+    destination = base / "public"
+    if destination.exists():
+        destination.rename(Path(stage) / "previous")
+    public.rename(destination)
+    print(f"Staged {len(routes)} practice pages in {destination}")

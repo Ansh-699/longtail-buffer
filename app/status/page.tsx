@@ -2,6 +2,7 @@
 
 import { CONSTANTS, poolNav } from "@/clients/buffer/src/index.ts";
 import { Attribution, Card, Shell } from "@/components/ui.tsx";
+import { Coin } from "@/components/coin.tsx";
 import { usePractice } from "@/components/practice-provider.tsx";
 import { balances, initial, sampleTerms } from "@/features/buffer/practice.ts";
 import { BUFFER_CONFIG, configured } from "@/features/buffer/config.ts";
@@ -138,16 +139,22 @@ function PracticeStatus() {
   const { locked, escrow, available } = balances(state);
   const total = state.cash + state.wallet + escrow + state.pool;
   const balanced = total === initial.cash + initial.wallet + initial.pool;
+  const funds = [
+    ["Wallet", state.wallet], ["Available cash", state.cash], ["Buyer principal held", escrow],
+    ["Pool reserves for gains", locked], ["Unreserved pool cash", available],
+  ] as const;
   return <Shell>
     <div className="intro"><h1>Practice status</h1><p>Check where each test dollar went. These figures update as you use this tab.</p></div>
     <div className="desk">
       <Card title="Capital check" wide>
         <div className="row"><strong className="headline">${usd(total)}</strong>
           <span role="status" className={balanced ? "pill" : "error"}>{balanced ? "Balanced" : "Mismatch"}</span></div>
-        {([
-          ["Wallet", state.wallet], ["Available cash", state.cash], ["Buyer principal held", escrow],
-          ["Pool reserves for gains", locked], ["Unreserved pool cash", available],
-        ] as const).map(([label, value]) => <div key={label} className="row entry"><span>{label}</span><strong>${usd(value)}</strong></div>)}
+        <div className="funds" aria-hidden="true">
+          {funds.map(([label, value]) => <i key={label} style={{flexGrow:Number(value)/Number(total)}} />)}
+        </div>
+        <div className="allocations">
+          {funds.map(([label, value]) => <div key={label} className="row entry"><span>{label}</span><strong>${usd(value)}</strong></div>)}
+        </div>
         <p className="muted">The starting total includes $10,000 in the pool and $1,000 each in your wallet and account. Payouts move cash between them.</p>
       </Card>
       <div className="stack">
@@ -157,7 +164,7 @@ function PracticeStatus() {
           <div className="row">Pool utilization<strong>{pct(Number(locked * 10000n / state.pool))} / 80%</strong></div>
         </Card>
         <Card title="30-day examples">
-          {BUFFER_CONFIG.assets.map(({symbol}) => <div key={symbol} className="row"><strong>{symbol}</strong>
+          {BUFFER_CONFIG.assets.map(({symbol}) => <div key={symbol} className="row"><strong className="asset"><Coin symbol={symbol}/>{symbol}</strong>
             <span>{pct(sampleTerms[symbol].buffer)} buffer · {pct(sampleTerms[symbol].cap)} cap</span>
           </div>)}
           <p className="muted">Practice uses fixed terms. There is no live price feed or connected wallet.</p>

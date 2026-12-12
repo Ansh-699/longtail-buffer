@@ -81,7 +81,7 @@ export default function Buy({ params }: { params: Promise<{ asset: string }> }) 
   return (
     <Shell cash={cash}>
       <div className="intro"><Link href="/">Choose a different asset</Link>
-        <h1>{asset.name} buffer</h1>
+        <h1 className="asset"><Coin symbol={asset.symbol}/>{asset.name} buffer</h1>
         <p>30 days · {pct(bufferBps)} loss buffer. Your gain cap is set at purchase.</p>
       </div>
       <div className="desk">
@@ -193,14 +193,14 @@ function Practice({ symbol }: { symbol: AssetInfo["symbol"] }) {
   }
   return <Shell>
     <div className="intro"><Link href="/">Choose a different asset</Link>
-      <h1>{symbol === "SOL" ? "Solana" : "Bitcoin"} buffer</h1>
+      <h1 className="asset"><Coin symbol={symbol}/>{symbol === "SOL" ? "Solana" : "Bitcoin"} buffer</h1>
       <p>Keep gains up to {pct(cap)}. At expiry, you take any losses beyond the first {pct(buffer)}.</p>
     </div>
     <div className="desk">
       <section className="surface">
         <h2>Payoff at expiry</h2>
         <Scenario symbol={symbol} buffer={buffer} cap={cap} amount={valid ? amount : 0n} move={move} change={setMove} settled={settled}/>
-        <p className="muted">Choose a price change to compare with buying {symbol} directly.</p>
+        {settled && <p className="pill">Payout added to your practice cash.</p>}
       </section>
       <Card>
         <div className="asset"><Coin symbol={symbol}/><h2>{symbol}<small>30 days</small></h2><span className="pill">{settled ? "Settled" : p ? "Open" : "Example quote"}</span></div>
@@ -211,6 +211,9 @@ function Practice({ symbol }: { symbol: AssetInfo["symbol"] }) {
         <label>Amount in test USDC
           <input inputMode="decimal" value={p ? (Number(p.amount) / 1e6).toString() : text} disabled={!!p || settled} aria-invalid={!valid} onChange={e => setText(e.target.value)}/>
         </label>
+        {!p && !settled && <div className="presets" role="group" aria-label="Position size shortcuts">
+          {["50","100","250","500"].map(n => <button type="button" key={n} aria-pressed={text === n} disabled={Number(n)*1e6 > Number(state.cash)} onClick={() => setText(n)}>${n}</button>)}
+        </div>}
         {!valid && <span role="alert">Enter at least 20 test USDC with up to six decimal places.</span>}
         {full && <p role="alert">All eight slots are in use. <Link href="/positions">Close a position</Link> before opening another.</p>}
         {insufficient && <p role="alert">Not enough cash. <Link href="/positions">Deposit practice funds</Link>.</p>}
@@ -219,7 +222,7 @@ function Practice({ symbol }: { symbol: AssetInfo["symbol"] }) {
         <button className="big" disabled={!ready || !valid || full || insufficient || (!!id && !p)} onClick={submit}>
           {settled ? "Try another amount" : p ? "Settle at this price" : "Open sample position"}
         </button>
-        <Link href="/positions">{p ? "Manage position or exit early" : "View positions and cash"}</Link>
+        <Link className="viewCash" href="/positions">{p ? "Manage position or exit early" : "View positions and cash"}</Link>
       </Card>
     </div>
   </Shell>;
