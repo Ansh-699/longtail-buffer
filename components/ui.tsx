@@ -73,7 +73,7 @@ export function Shell({ children, cash }: { children: React.ReactNode; cash?: bi
       </main>
       <footer>
         <Attribution />
-        <span>Test environment · Capital is at risk.</span>
+        <span>{configured() ? "Test environment · Capital is at risk." : "Practice · Simulated balances"}</span>
       </footer>
     </>
   );

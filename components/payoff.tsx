@@ -54,7 +54,8 @@ export function Compare() {
   const [buffer, setBuffer] = useState(1000);
   const [move, setMove] = useState(-20);
   const cap = modelCap(vol / 100, days, buffer);
-  return <div className="desk">
+  return <>
+  <div className="desk">
     <section className="card wide">
       <h2>Compare a $100 position</h2>
       {cap ? <Scenario symbol={asset} buffer={buffer} cap={cap} amount={100_000_000n} move={move} change={setMove} /> :
@@ -73,5 +74,25 @@ export function Compare() {
       <div className="row">Modeled cap<strong>{cap ? "+" + pct(cap) : "Unavailable"}</strong></div>
       <p className="muted">These examples use assumed volatility and zero drift. The model reserves 0.45% for fees and margin before a volatility stress test. Only approved series can be bought.</p>
     </section>
-  </div>;
+  </div>
+  {cap > 0 && <section className="card wide">
+    <h2>What you get back on $100</h2>
+    <p>{asset} · {days} days · {pct(buffer)} buffer · {pct(cap)} cap</p>
+    <table aria-label="Payouts for the selected terms">
+      <thead>
+        <tr><th scope="col">At expiry</th><th scope="col">Holding {asset}</th><th scope="col">With Buffer</th></tr>
+      </thead>
+      <tbody>
+        {[30, 5, -8, -25].map(change => (
+          <tr key={change}>
+            <th scope="row">{change > 0 ? "+" : ""}{change}%</th>
+            <td className="num">${100 + change}.00</td>
+            <td className="num">${usd(payoffAtoms(BigInt(100 + change), 100n, 100_000_000n, buffer, cap))}</td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
+    <p className="muted">The cap limits your gains in exchange for the buffer. You pay no fee or premium.</p>
+  </section>}
+  </>;
 }

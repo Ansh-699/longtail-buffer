@@ -77,9 +77,15 @@ try {
     await navigate("How it works");
     await page.getByLabel("Example underlying").waitFor();
     await shot("how");
+    const table = page.getByRole("table", {name:"Payouts for the selected terms"});
+    const down = table.getByRole("row", {name:/-8%/}).getByRole("cell").last();
+    assert.equal(await down.innerText(), "$100.00");
+    await page.getByRole("combobox", {name:"Buffer",exact:true}).selectOption("500");
+    await down.getByText("$97.00").waitFor();
     await page.getByLabel("Example underlying").selectOption("TSLA");
     await page.getByRole("slider",{name:/Annual volatility/}).press("Home");
     await page.getByText(/modeled cap is below/).waitFor();
+    assert.equal(await table.count(),0);
     await navigate("Status");
     await page.getByText("Balanced",{exact:true}).waitFor();
     assert.equal(await page.locator(".headline").innerText(),"$12,000.00");
