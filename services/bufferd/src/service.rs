@@ -795,13 +795,10 @@ async fn hedger_pass(
 async fn reporters_loop(
     shared: Arc<Shared>,
     program: Program,
-    er_url: String,
+    er: Rpc,
     reporter_json: String,
     configs: Vec<(Product, ReporterConfig)>,
 ) {
-    let Ok(er) = Rpc::new(&er_url) else {
-        return shared.note(format!("reporters: no RPC at {er_url}"));
-    };
     let mut running: Option<(Pubkey, Vec<tokio::task::JoinHandle<()>>)> = None;
     loop {
         let named = er.account(&program.checkpoint).await.map(|data| {
@@ -819,7 +816,7 @@ async fn reporters_loop(
                     task.abort();
                 }
                 let program = program.with_board(&nonce);
-                match start_reporters(&shared, program, &er_url, &reporter_json, &configs) {
+                match start_reporters(&shared, program, er.url(), &reporter_json, &configs) {
                     Ok(tasks) => {
                         shared.note(format!(
                             "reporters: posting into the board {}",
@@ -884,6 +881,25 @@ fn start_reporters(
     }
     *shared.reporters.lock().expect("reporters lock") = statuses;
     Ok(tasks)
+}
+
+// The board is an ordinary account in single-ledger tests. Never send
+// CoinGecko data there, even in a transaction that the program would reject.
+async fn check_feed_destination(program: &Program, l1: &Rpc, er: &Rpc) -> Result<()> {
+    anyhow::ensure!(
+        l1.url().trim_end_matches('/') != er.url().trim_end_matches('/'),
+        "ER_RPC_URL must be separate from L1_RPC_URL"
+    );
+    let data = l1
+        .account(&program.config)
+        .await?
+        .context("missing Buffer config")?;
+    let config: Config = read(&data)?;
+    anyhow::ensure!(
+        config.rollup() && config.validator == program.validator,
+        "MAGICBLOCK_VALIDATOR must match Buffer's nonzero on-chain validator"
+    );
+    er.require_rollup(&program.validator).await
 }
 
 pub async fn run() -> Result<()> {
@@ -951,6 +967,8 @@ pub async fn run() -> Result<()> {
         pubkey(&var("MAGICBLOCK_VALIDATOR")?)?,
     );
     let (l1_url, er_url) = (var("L1_RPC_URL")?, var("ER_RPC_URL")?);
+    let (l1, er) = (Rpc::new(&l1_url)?, Rpc::new(&er_url)?);
+    check_feed_destination(&program, &l1, &er).await?;
     let l1_send = std::env::var("L1_SEND_URL")
         .ok()
         .filter(|v| !v.is_empty())
@@ -993,14 +1011,14 @@ pub async fn run() -> Result<()> {
     tokio::spawn(reporters_loop(
         shared.clone(),
         program,
-        er_url.clone(),
+        er.clone(),
         reporter_json.clone(),
         configs,
     ));
 
     let quoter = {
         let (shared, key) = (shared.clone(), Keypair::from_json(&reporter_json)?);
-        let (l1, er) = (Rpc::new(&l1_url)?, Rpc::new(&er_url)?);
+        let (l1, er) = (l1.clone(), er.clone());
         async move {
             let mut pass = 0u64;
             loop {
@@ -1029,9 +1047,9 @@ pub async fn run() -> Result<()> {
     let keeper = {
         let shared = shared.clone();
         let (l1, l1_sender, er) = (
-            Rpc::new(&l1_url)?,
+            l1.clone(),
             Rpc::new(&l1_send)?.with_fallback(&l1_url),
-            Rpc::new(&er_url)?,
+            er.clone(),
         );
         async move {
             loop {
@@ -1067,7 +1085,6 @@ pub async fn run() -> Result<()> {
 
     let hedger = {
         let shared = shared.clone();
-        let (l1, er) = (Rpc::new(&l1_url)?, Rpc::new(&er_url)?);
         async move {
             // 5 bps a trade, as the backtest charged.
             let mut venue = PaperVenue::new(MAX_ASSETS, 0.0005);
@@ -1250,6 +1267,7 @@ mod tests {
                 let (accounts, sends) = (accounts.clone(), counted.clone());
                 async move {
                     let result = match call["method"].as_str().unwrap() {
+                        "getIdentity" => json!({ "identity": b58(&[9; 32]) }),
                         "getMultipleAccounts" => {
                             let value: Vec<Value> = call["params"][0]
                                 .as_array()
@@ -1277,6 +1295,32 @@ mod tests {
         );
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         (url, sends)
+    }
+
+    #[tokio::test]
+    async fn live_feed_requires_the_configured_rollup_before_any_send() {
+        let (url, sends) = ledger(HashMap::new()).await;
+        let er = Rpc::new(&url).unwrap();
+        for (configured, on_chain, allowed) in [
+            (0, 0, false),
+            (9, 0, false),
+            (9, 8, false),
+            (8, 8, false),
+            (9, 9, true),
+        ] {
+            let program = Program::new([7; 32], [8; 32], [configured; 32]);
+            let mut config = zeroed::<Config>();
+            config.validator = [on_chain; 32];
+            let (base, sent) = ledger(HashMap::from([(program.config, bytes_of(&config))])).await;
+            let l1 = Rpc::new(&base).unwrap();
+            assert_eq!(
+                check_feed_destination(&program, &l1, &er).await.is_ok(),
+                allowed
+            );
+            assert!(check_feed_destination(&program, &l1, &l1).await.is_err());
+            assert_eq!(*sent.lock().unwrap(), 0);
+        }
+        assert_eq!(*sends.lock().unwrap(), 0);
     }
 
     /// The round-4 review's suspicion: `payouts` plans `PayWithdrawal` for

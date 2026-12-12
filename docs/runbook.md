@@ -35,6 +35,8 @@ Disk: the rollup writes 8.1 GB before it starts and the local Solana validator's
 
 ## Start
 
+Before polling CoinGecko, `bufferd run` reads the program's config on `L1_RPC_URL` and checks `getIdentity` on `ER_RPC_URL`. Both must name the same nonzero `MAGICBLOCK_VALIDATOR`. Use separate endpoints. A zero validator creates a persistent price board, so use only synthetic values in single-ledger tests. A local MagicBlock rollup has its own validator and can run this check. The backtest does not post to either ledger.
+
 1. Deploy and initialise: `node scripts/deploy.mjs --program <id>` prints the commands: build with the id into `target/release-<id>`, run the LiteSVM suite against that binary built with the same id, deploy it. `node scripts/init.mjs --send ...` runs the setup, the board at a fresh nonce last. Deploy with the admin as the upgrade authority: `InitConfig` refuses every other signer (`Unauthorized`), so nobody can init the fresh deploy first. Freeze upgrades only after it.
 2. Fund the keeper and the reporter with a little SOL on both layers. The treasury wallet needs an account (`OpenAccount`) before `CollectFees`.
 3. Fill the environment from `.env.example` (choose `QUOTE_EDGE_BPS` from `docs/backtest.md`) and run `bufferd run`. It creates the board if there is none, and lists nothing until it has a volatility estimate (the first `market_chart` call) and the pool has capital.
