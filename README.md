@@ -1,6 +1,6 @@
 # Buffer
 
-[Try Buffer](https://buffer.ansht.in) with practice balances. Simulate settlement, provide liquidity and check the pool accounting in the same tab. [Cloudflare build and verification](deploy/cloudflare/README.md)
+[Try Buffer](https://buffer.ansht.in) with practice balances. Simulate settlement, provide liquidity and check the pool accounting in the same tab. [Watch the coin flip between SOL and BTC · 6 seconds](docs/preview.mp4?raw=1) · [Cloudflare build and verification](deploy/cloudflare/README.md)
 
 Buy SOL or bitcoin and the first part of any fall is not yours for 30 days. The upside is capped instead of charging a fee.
 
@@ -14,7 +14,7 @@ How it works includes a separate calculator for 7 and 30 days, three buffers, ad
 
 On a configured network, the Positions page opens the account on the first deposit, shows available wallet funds and pending withdrawals, and blocks paused or unaffordable transfers. For a devnet test mint only, set NEXT_PUBLIC_CLUSTER=devnet and NEXT_PUBLIC_ENABLE_FAUCET=1 with FAUCET_KEYPAIR_JSON on the server to enable the test-token button. Pool redemptions accept a percentage of the shares and show the expected payment before signing.
 
-Buffer itself has no hosted deployment. Privy email is enabled, but embedded Solana wallet creation is off and the signed flow is unverified. The backtest supports only 30-day SOL at 10% and BTC at 5%, with a hedge. The hedger runs on paper. Do not use real funds.
+The hosted app uses practice balances. Live deposits and trading are disabled there. The separate Privy setup supports email login. Embedded Solana wallet creation is off and the signed flow is unverified. The backtest supports only 30-day SOL at 10% and BTC at 5%, with a hedge. The hedger runs on paper. Do not use real funds.
 
 [One-minute walkthrough](docs/buffer.mp4) · [English captions](docs/buffer.srt)
 
