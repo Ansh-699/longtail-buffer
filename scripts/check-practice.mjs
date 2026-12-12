@@ -40,6 +40,16 @@ try {
     const paused = await frame();
     await waitFrames();
     assert.equal(await frame() === paused, true, "pause freezes the sculpture");
+    const painted = await page.locator(".sculpture canvas").evaluate(canvas => new Promise(resolve => {
+      const observer = new ResizeObserver(() => {
+        observer.disconnect();
+        resolve(canvas.getContext("2d").getImageData(canvas.width / 2, canvas.height / 4, 1, 1).data[3] > 0);
+        canvas.style.removeProperty("width");
+      });
+      observer.observe(canvas);
+      canvas.style.width = "80%";
+    }));
+    assert.ok(painted, "the paused coin is visible before the first paint after a resize");
     await page.getByRole("button", { name: "Play animation" }).click();
     await waitFrames();
     assert.equal(await frame() !== paused, true, "animation resumes");

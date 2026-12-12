@@ -284,7 +284,8 @@ export function Sculpture({ symbol, move }: { symbol: Metal; move: number }) {
       el.width = Math.round(WIDTH * scale);
       el.height = Math.round(HEIGHT * scale);
       ctx.setTransform(scale, 0, 0, scale, 0, 0);
-      refresh();
+      // Resizing clears the bitmap. Restore it before paint, even when paused.
+      draw(ctx, current, elapsed, x, y, squeeze, spin);
     });
     const visibility = new IntersectionObserver(([entry]) => { active = entry.isIntersecting; refresh(); });
     size.observe(el);
