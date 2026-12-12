@@ -1,12 +1,22 @@
 /** Reads and writes: Solana for custody, the rollup for everything else. */
-import { address, createSolanaRpc, getAddressDecoder, type Address, type Instruction } from "@solana/kit";
+import { address, createDefaultRpcTransport, createSolanaRpcFromTransport, isJsonRpcPayload, getAddressDecoder, type Address, type Instruction } from "@solana/kit";
 import { buildTransaction, confirmSignature, execute, fetchAccounts, TOKEN_PROGRAM_ID, tryDecode, type Executed, type SigningWallet } from "rollup-kit-web";
 
 import * as buffer from "@/clients/buffer/src/index.ts";
 import { BUFFER_CONFIG, chain, configured } from "./config.ts";
 
-export const l1 = createSolanaRpc(BUFFER_CONFIG.l1Rpc);
-export const er = createSolanaRpc(BUFFER_CONFIG.erRpc);
+// A stalled account read must release the poll loop. Leave transaction timeouts to execute().
+function rpc(url: string) {
+  const send = createDefaultRpcTransport({ url });
+  return createSolanaRpcFromTransport(request => {
+    if (!isJsonRpcPayload(request.payload) || request.payload.method !== "getMultipleAccounts") return send(request);
+    const timeout = AbortSignal.timeout(8000);
+    return send({ ...request, signal: request.signal ? AbortSignal.any([request.signal, timeout]) : timeout });
+  });
+}
+
+export const l1 = rpc(BUFFER_CONFIG.l1Rpc);
+export const er = rpc(BUFFER_CONFIG.erRpc);
 
 let cached: Promise<buffer.BufferProgram> | null = null;
 /** The instruction builders for the configured program. Throws until one is configured. */

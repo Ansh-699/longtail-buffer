@@ -49,7 +49,7 @@ cargo test -p pricing -p bufferd                                   # 23 + 62 (5 
 
 # The client, the app and its checks
 pnpm install
-pnpm test                 # 68 app and client checks plus 3 script checks
+pnpm test                 # 74 app, client and route checks plus 3 script checks
 pnpm typecheck
 pnpm build                # next build: 9 routes
 pnpm start -p 3917 &      # then:
@@ -71,6 +71,10 @@ cargo run -p bufferd -- backtest --asset solana --days max --from 2021-01-01 --b
 ```
 
 `docs/runbook.md` covers deploying and running; `docs/architecture.md` the accounts, the 32 instructions, the arithmetic and the invariants; `docs/backtest.md` the backtest and the edge; `docs/cost.md` rent, commits and the CoinGecko budget.
+
+### Configured quote checks
+
+Run `pnpm test:quotes` from a clean checkout with dependencies installed and Chrome available. This rebuilds the app with the public program, validator and mint from the ABI fixture, then starts a temporary server on loopback port 3926. Rebuild before returning to practice mode. Playwright supplies the account data and blocks external traffic. It checks the cap and payoff for both assets, stale marks, expired prices, unavailable RPC responses and a stalled request. A failed read clears the affected balances and quotes. The app polls again automatically. No wallet is connected.
 
 ## What is verified and what is not
 

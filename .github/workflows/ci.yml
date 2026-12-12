@@ -71,3 +71,7 @@ jobs:
           pnpm exec next build --webpack && bash scripts/check-bundle.sh
           (pnpm start -p 3917 &) && sleep 5 && node scripts/check-attribution.mjs http://127.0.0.1:3917
           pnpm test:browser
+
+      - name: Check configured quotes, stale data and recovery against fixture RPC
+        working-directory: buffer
+        run: pnpm test:quotes

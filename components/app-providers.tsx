@@ -67,8 +67,9 @@ function PrivyAccount({ children }: { children: React.ReactNode }) {
   const { ready, authenticated, user, login, logout, getAccessToken } = usePrivy();
   const { signTransaction } = useSignTransaction();
   const { wallets } = useWallets();
-  // The embedded wallet is the only one this app creates or uses.
-  const wallet = authenticated ? (wallets[0] ?? null) : null;
+  // Match the same embedded account the relay selects. Browser extensions may appear first.
+  const embedded = user?.linkedAccounts.find(a => a.type === "wallet" && a.chainType === "solana" && a.walletClientType === "privy");
+  const wallet = authenticated && embedded?.type === "wallet" ? wallets.find(w => w.address === embedded.address) ?? null : null;
 
   const account = useMemo<Account>(
     () => ({

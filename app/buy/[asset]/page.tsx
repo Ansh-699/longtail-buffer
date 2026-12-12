@@ -1,21 +1,19 @@
 "use client";
 
-import { use, useEffect, useMemo, useState } from "react";
+import { use, useEffect, useState } from "react";
 import Link from "next/link";
 
 import { CONSTANTS, type AssetInfo } from "@/clients/buffer/src/index.ts";
 import { useAccount } from "@/components/app-providers.tsx";
-import { ActivityLog, Attribution, Card, Choice, Shell, Sparkline, cashOf } from "@/components/ui.tsx";
+import { ActivityLog, Attribution, Card, Shell, Sparkline, cashOf } from "@/components/ui.tsx";
 import { assetBySymbol, configured } from "@/features/buffer/config.ts";
 import { DAY, buyable, capacity, depositNeeded, freshPrice, listingFor, minCap, offer, outcomes, parseUsd, pct, usd } from "@/features/buffer/model.ts";
 import { useActions, useBase, useNow, useRollup } from "@/features/buffer/use-buffer.ts";
 
 import { Coin } from "@/components/coin.tsx";
-import { PayoffDiagram, Scenario } from "@/components/payoff.tsx";
+import { Scenario } from "@/components/payoff.tsx";
 import { usePractice } from "@/components/practice-provider.tsx";
 import { sampleTerms } from "@/features/buffer/practice.ts";
-
-const TERMS = [7, 30] as const;
 
 export default function Buy({ params }: { params: Promise<{ asset: string }> }) {
   const asset = assetBySymbol(use(params).asset);
@@ -27,8 +25,7 @@ export default function Buy({ params }: { params: Promise<{ asset: string }> }) 
     refreshRollup();
     refreshBase();
   });
-  const [term, setTerm] = useState<number>(30);
-  const [tier, setTier] = useState(asset?.symbol === "BTC" ? 0 : 1);
+  const [move, setMove] = useState(-20);
   const [amount, setAmount] = useState("100");
   const [chart, setChart] = useState<[number, number][]>([]);
 
@@ -44,7 +41,6 @@ export default function Buy({ params }: { params: Promise<{ asset: string }> }) 
     };
   }, [asset]);
 
-  const listings = useMemo(() => (asset ? buyable(rollup?.table ?? null, rollup?.board ?? null, asset.index, now) : []), [asset, rollup, now]);
   if (!asset) {
     return (
       <Shell>
@@ -58,8 +54,9 @@ export default function Buy({ params }: { params: Promise<{ asset: string }> }) 
   }
 
   if (!configured()) return <Practice key={asset.symbol} symbol={asset.symbol} />;
-  const listing = listingFor(listings, term);
-  const quoted = offer(listing, rollup?.board ?? null, tier, now);
+  const listing = listingFor(buyable(rollup?.table ?? null, rollup?.board ?? null, asset.index, now), 30);
+  const tier = CONSTANTS.BUFFER_TIERS.indexOf(sampleTerms[asset.symbol].buffer);
+  const quoted = offer(listing, rollupError ? null : rollup?.board ?? null, tier, now);
   const price = rollup?.board?.assets[asset.index];
   const notional = parseUsd(amount);
   const cash = cashOf(rollup, base);
@@ -83,22 +80,25 @@ export default function Buy({ params }: { params: Promise<{ asset: string }> }) 
 
   return (
     <Shell cash={cash}>
+      <div className="intro"><Link href="/">Choose a different asset</Link>
+        <h1>{asset.name} buffer</h1>
+        <p>30 days · {pct(bufferBps)} loss buffer. Your gain cap is set at purchase.</p>
+      </div>
+      <div className="desk">
+      <Card title="Payoff at expiry" wide>
+        {quoted.ok ? <Scenario symbol={asset.symbol} buffer={quoted.bufferBps} cap={quoted.capBps}
+          amount={notional ?? 0n} move={move} change={setMove} /> : <p role="status" className="empty">{quoted.reason}</p>}
+        <Attribution />
+      </Card>
       <Card>
-        <div className="row">
-          <h1>{asset.name}</h1>
-          <strong className="num" style={{ fontSize: "1.4rem" }}>
-            {freshPrice(price, now) ? `$${usd(price.price)}` : "..."}
+        <div className="asset">
+          <Coin symbol={asset.symbol}/><h2>{asset.symbol}<small>30 days</small></h2>
+          <strong className="num" style={{ marginLeft:"auto", fontSize: "1.25rem" }}>
+            {freshPrice(price, now) ? `$${usd(price.price)}` : "—"}
           </strong>
         </div>
-        <Sparkline points={chart} />
+        {chart.length > 1 && <Sparkline points={chart} />}
         <Attribution />
-        <Choice
-          label="Term"
-          value={term}
-          onChange={setTerm}
-          options={TERMS.map((days) => ({ value: days, label: `${days} days`, disabled: !listingFor(listings, days) }))}
-        />
-        <Choice label="Buffer" value={tier} onChange={setTier} options={CONSTANTS.BUFFER_TIERS.map((bps, i) => ({ value: i, label: `${pct(bps)} buffer`, disabled: !listing?.quote?.capBps[i] }))} />
         <div className="promise" aria-live="polite">
           <div>
             <span className="muted">Protected to</span>
@@ -106,7 +106,7 @@ export default function Buy({ params }: { params: Promise<{ asset: string }> }) 
           </div>
           <div>
             <span className="muted">Capped at</span>
-            <strong className="num">{quoted.ok ? `+${pct(quoted.capBps)}` : "..."}</strong>
+            <strong className="num">{quoted.ok ? `+${pct(quoted.capBps)}` : "—"}</strong>
           </div>
         </div>
         {!quoted.ok && <p className="muted">{quoted.reason}</p>}
@@ -116,7 +116,6 @@ export default function Buy({ params }: { params: Promise<{ asset: string }> }) 
         </label>
         {quoted.ok && (
           <>
-            <PayoffDiagram bufferBps={quoted.bufferBps} capBps={quoted.capBps} />
             {notional !== null && notional > 0n && (
               <ul className="outcomes">
                 {outcomes(notional, quoted.bufferBps, quoted.capBps).map((outcome) => (
@@ -153,6 +152,7 @@ export default function Buy({ params }: { params: Promise<{ asset: string }> }) 
         )}
         <ActivityLog log={actions.log} />
       </Card>
+      </div>
     </Shell>
   );
 }

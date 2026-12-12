@@ -23,14 +23,17 @@ import { json, l1, need, signerFrom } from "@/worker/env.ts";
 const GRANT = 1_000_000_000n;
 
 export async function POST(request: Request) {
-  if (process.env.NEXT_PUBLIC_CLUSTER !== "devnet" || !process.env.FAUCET_KEYPAIR_JSON) return json({ error: "There is no faucet on this cluster." }, 404);
+  if (process.env.NEXT_PUBLIC_CLUSTER !== "devnet" || process.env.NEXT_PUBLIC_ENABLE_FAUCET !== "1" || !process.env.FAUCET_KEYPAIR_JSON) return json({ error: "There is no faucet on this cluster." }, 404);
   try {
     const body = (await request.json().catch(() => null)) as { owner?: unknown } | null;
     if (typeof body?.owner !== "string") return json({ error: "Name a wallet." }, 400);
     const owner = address(body.owner);
     const mint = address(need("NEXT_PUBLIC_BUFFER_MINT"));
-    const faucet = await signerFrom("FAUCET_KEYPAIR_JSON");
     const rpc = l1();
+    if (await rpc.getGenesisHash().send() !== "EtWTRABZaYq6iMfeYKouRu166VU2xqa1wcaWoxPkrZBG") {
+      return json({ error: "The faucet requires Solana devnet." }, 403);
+    }
+    const faucet = await signerFrom("FAUCET_KEYPAIR_JSON");
     const token = await ataPda(owner, mint);
     const [held] = await fetchAccounts(rpc, [token]);
     const balance = held && held.data.length >= 72 ? new DataView(held.data.buffer, held.data.byteOffset).getBigUint64(64, true) : 0n;

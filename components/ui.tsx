@@ -65,6 +65,9 @@ export function Shell({ children, cash }: { children: React.ReactNode; cash?: bi
             Practice mode. All amounts are simulated. No wallet or real funds are used.
           </p>
         )}
+        {configured() && account.authenticated && account.ready && !account.address && (
+          <p role="status" className="notice">Waiting for the embedded Solana wallet. Transfers and orders are unavailable until it connects.</p>
+        )}
         {practice?.error && <p className="error" role="alert">{practice.error}</p>}
         {children}
       </main>

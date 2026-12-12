@@ -16,6 +16,7 @@
     "check:fixtures": "pnpm run build:program && cargo test -p buffer --features runtime-tests --test abi_fixtures && cargo test -p pricing --test golden",
     "test": "vitest run && node --test scripts/devnet-e2e.test.mjs",
     "test:browser": "node scripts/check-practice.mjs",
+    "test:quotes": "bash scripts/test-quotes.sh",
     "typecheck": "tsc --noEmit",
     "dev": "next dev",
     "build": "next build",

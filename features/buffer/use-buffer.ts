@@ -23,26 +23,20 @@ export function usePolled<T>(read: () => Promise<T>, intervalMs: number, key: st
     if (!enabled) return;
     let cancelled = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
-    let watchdog: ReturnType<typeof setTimeout> | undefined;
     const loop = async () => {
-      watchdog = setTimeout(() => {
-        if (!cancelled) setState({ key, value: null, error: "The latest reading is overdue. Check your connection." });
-      }, 10_000);
       try {
         const value = await readRef.current();
         if (!cancelled) setState({ key, value, error: null });
       } catch (e) {
         const error = e instanceof Error ? e.message : String(e);
-        if (!cancelled) setState((previous) => ({ key, value: previous.key === key ? previous.value : null, error }));
+        if (!cancelled) setState({ key, value: null, error });
       }
-      clearTimeout(watchdog);
       if (!cancelled) timer = setTimeout(loop, intervalMs);
     };
     void loop();
     return () => {
       cancelled = true;
       clearTimeout(timer);
-      clearTimeout(watchdog);
     };
   }, [key, intervalMs, restart, enabled]);
 

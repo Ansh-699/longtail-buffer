@@ -20,7 +20,15 @@ export default function Home() {
   const now = useNow();
   const [move, setMove] = useState(-20);
   const [symbol, setSymbol] = useState<"SOL" | "BTC">("SOL");
-  const terms = sampleTerms[symbol];
+  const offers = BUFFER_CONFIG.assets.map(asset => {
+    const terms = sampleTerms[asset.symbol];
+    if (!configured()) return terms;
+    if (error) return null;
+    const listing = listingFor(buyable(rollup?.table ?? null, rollup?.board ?? null, asset.index, now), 30);
+    const quote = offer(listing, rollup?.board ?? null, CONSTANTS.BUFFER_TIERS.indexOf(terms.buffer), now);
+    return quote.ok ? {buffer: quote.bufferBps, cap: quote.capBps} : null;
+  });
+  const selected = offers[BUFFER_CONFIG.assets.findIndex(a => a.symbol === symbol)];
 
   return (
     <Shell cash={cashOf(rollup, base)}>
@@ -36,24 +44,24 @@ export default function Home() {
               <div className="switch">{BUFFER_CONFIG.assets.map(a =>
                 <button key={a.symbol} aria-pressed={a.symbol === symbol} onClick={() => setSymbol(a.symbol)}>{a.symbol}</button>)}</div>
             </div>
-            <Scenario symbol={symbol} {...terms} amount={100_000_000n} move={move} change={setMove} />
-            <p className="muted">Example at 30 days. Move the slider to compare payouts.</p>
+            {selected ? <>
+              <Scenario symbol={symbol} {...selected} amount={100_000_000n} move={move} change={setMove} />
+              <p className="muted">Example at 30 days. Move the slider to compare payouts.</p>
+              {configured() && <Attribution />}
+            </> : <p className="empty" role="status">Waiting for a fresh {symbol} quote.</p>}
           </section>
         </div>
         <div className="stack">
-          {BUFFER_CONFIG.assets.map(asset => {
+          {BUFFER_CONFIG.assets.map((asset, i) => {
             const price = rollup?.board?.assets[asset.index];
-            const listing = listingFor(buyable(rollup?.table ?? null, rollup?.board ?? null, asset.index, now), 30);
-            const terms = sampleTerms[asset.symbol];
-            const quotes = CONSTANTS.BUFFER_TIERS.map((_, i) => offer(listing, rollup?.board ?? null, i, now)).filter(q => q.ok);
-            const quote = configured() ? quotes.find(q => q.bufferBps === terms.buffer) ?? quotes[0] : {bufferBps:terms.buffer,capBps:terms.cap};
+            const quote = offers[i];
             return <Card key={asset.symbol}>
               <div className="asset"><Coin symbol={asset.symbol}/><h2>{asset.name}<small>{asset.symbol}</small></h2>
                 <span className="muted">{configured() && freshPrice(price, now) ? "$"+usd(price.price) : "30 days"}</span>
               </div>
               {quote && !error ? <div className="pair terms">
-                <div>Loss buffer<strong>{pct(quote.bufferBps)}</strong></div>
-                <div>Gain cap<strong>+{pct(quote.capBps)}</strong></div>
+                <div>Loss buffer<strong>{pct(quote.buffer)}</strong></div>
+                <div>Gain cap<strong>+{pct(quote.cap)}</strong></div>
               </div> : <p className="muted">Waiting for a current offer.</p>}
               <Link className="big" href={"/buy/"+asset.symbol}>{configured() ? "Buy" : "Try"} {asset.symbol} with a buffer</Link>
               {configured() && <Attribution />}
