@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import { USDC, lockAtoms, mark, payoffAtoms } from "@/clients/buffer/src/index.ts";
-import { apply, balances, current, valuation, initial, modelCap, restore, type Event } from "./practice.ts";
+import { apply, balances, sizeForLoss, swings, current, valuation, initial, modelCap, restore, type Event } from "./practice.ts";
 import { assetBySymbol } from "./config.ts";
 import { capacity } from "./model.ts";
 
@@ -128,4 +128,19 @@ it("opens Tesla xStock only with its own market quote and keeps it outside the c
   const closed = apply(opened,{kind:"settle",id:p.id,move:-20});
   expect(closed.cash).toBe(initial.cash - 10n * USDC);
   expect(closed.pool).toBe(initial.pool + 10n * USDC);
+});
+
+it("limits a zero-price loss down to one atom and never uses a future peak", () => {
+  for (const buffer of [500,1000,2000]) {
+    for (const budget of [0n,1n,19_234_567n,45_000_000n,20_000_000_000n]) {
+      const cash = 1000n * USDC + 1n;
+      const amount = sizeForLoss(budget, buffer, cash);
+      const loss = (n: bigint) => n - payoffAtoms(0n, 1n, n, buffer, 1000);
+      expect(amount <= cash && loss(amount) <= budget).toBe(true);
+      expect(amount + 10000n > cash || loss(amount + 10000n) > budget).toBe(true);
+    }
+  }
+  const points = [[1,100],[2,50],[3,150],[4,120]] as [number,number][];
+  expect(swings(points)).toEqual([{move:-50,from:1,to:2},{move:200,from:2,to:3}]);
+  expect(swings(points.reverse())).toEqual([]);
 });

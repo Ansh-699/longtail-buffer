@@ -1,12 +1,19 @@
-# Buffer
+# Buffer · Long Tail Consumer
 
-[Try Buffer](https://buffer.ansht.in) with live CoinGecko prices and practice balances. Simulate settlement, provide liquidity and check the pool accounting in the same tab. [Watch the coin flip between SOL and BTC · 6 seconds](docs/preview.mp4?raw=1) · [Cloudflare build and verification](deploy/cloudflare/README.md)
+**What would you give up to absorb the first 10% of a loss?** Compare holding SOL, bitcoin or Tesla xStock with a capped, cash-settled position in test USDC. Buffer lets you try the trade-off before putting money at risk.
 
-Buy SOL or bitcoin and the first part of any fall is not yours for 30 days. The upside is capped instead of charging a fee.
+[Open Buffer](https://buffer.ansht.in) · [Try SOL](https://buffer.ansht.in/buy/SOL) · [Inspect the pool](https://buffer.ansht.in/status) · [Devnet evidence](#hosted-devnet-rehearsal--13-december-2026)
 
-A Buffer position is a cash-settled agreement in USDC. Losses inside the buffer are absorbed; gains are paid up to a cap that is quoted live and fixed when you buy. The other side is a pool funded by liquidity providers, which sets aside each position's largest possible gain the moment it opens, so it can always pay. Trading runs in a MagicBlock ephemeral rollup; the USDC stays in a vault on Solana.
+The website uses live CoinGecko data and simulated cash. It cannot accept deposits of real funds. The deployed Solana program and the separate funded devnet run use test tokens.
 
-Built for the Consumer track of the CoinGecko Long Tail hackathon on one stack: a Pinocchio program, a Rust service, a MagicBlock rollup, Privy login, CoinGecko data. Shared plumbing comes from `rollup-kit` (a sibling repository, depended on by path).
+## A two-minute walkthrough
+
+1. Choose SOL. Enter **45** under **Maximum loss at expiry**. With the 10% buffer, $100 would lose $90 if SOL went to zero. The order stays disabled until the amount fits. Select **Use $50.00 within limit**. The size rounds down to whole cents and cannot exceed your practice cash.
+2. Under **What if a recent move repeats?**, try either swing. Buffer finds the largest decline from an earlier high and rise from an earlier low in 30 days of daily CoinGecko samples. The buttons set a hypothetical expiry move to the nearest whole percent. Compare the payout with holding the asset outright. The dates are UTC.
+3. Open a sample position, change the price and settle. A $50 position with a 10% buffer pays $45 after a 20% fall. If the price rises above the cap you give up the excess gain. Early exit pricing is separate and can lose more.
+4. Open **Positions** for cash and exit requests, **Earn** for liquidity, then **Status** to reconcile the pool. The stated loss limit covers one position at expiry and assumes the contract pays. It cannot cover counterparty, oracle or smart contract failure.
+
+![Practice position sized from a $45 loss budget](docs/screenshots/buy-sol.png)
 
 **13 Dec 2026 · Consumer preview.** Run `pnpm dev` with the program ID and mint unset and a CoinGecko Pro API key supplied as the server environment variable `COINGECKO_API_KEY`. The browser requests `/api/market` every minute. Choose SOL, BTC or [Tesla xStock](https://buffer.ansht.in/buy/TSLA) to see its current spot price and 30-day history. Its modeled cap uses annualized volatility estimated from those hourly prices. Opening a position locks its entry price and cap. The slider sets a hypothetical price at expiry so you can compare the payout against holding the asset. Missing or stale quotes disable new positions for that asset.
 
@@ -18,21 +25,23 @@ On a configured network, the Positions page opens the account on the first depos
 
 The hosted app uses practice balances. Live deposits and trading are disabled there. The configured app offers email login only and requests an embedded Solana wallet. Wallet creation is off in Privy, so orders and transfers stay disabled without a linked embedded wallet. The [local signed browser check](docs/runbook.md#check-the-browser-and-on-chain-receipts) uses disposable wallets and a local identity issuer. Real Privy signing still needs verification. The backtest supports only 30-day SOL at 10% and BTC at 5%, with a hedge. The hedger runs on paper. Do not use real funds.
 
-[One-minute walkthrough](docs/buffer.mp4) · [English captions](docs/buffer.srt)
-
-The earlier video shows SOL and bitcoin practice positions with synthesized narration. Screenshots and videos use earlier example quotes. The hosted app calculates its own quotes from the live feed.
-
-| | |
-| --- | --- |
-| ![The home page](docs/screenshots/home.png) | ![Buying SOL](docs/screenshots/buy-sol.png) |
-| Choose an example asset. | Review the sample SOL quote and payoff. |
-| ![How it works](docs/screenshots/how.png) | ![Status](docs/screenshots/status.png) |
-| Compare terms and review risk. | Check all practice balances and locked capital. |
-| ![Positions](docs/screenshots/positions.png) | ![Pool](docs/screenshots/earn.png) |
+| Choose an asset | Follow positions | Check collateral |
+| --- | --- | --- |
+| ![Asset selector](docs/screenshots/home.png) | ![Positions, withdrawals and receipts](docs/screenshots/positions.png) | ![Pool cash and reserves](docs/screenshots/status.png) |
 
 Captured with Chrome against a local production build in practice mode. Browser tests supply deterministic market fixtures so captures contain no provider data. Run `CAPTURE_DIR=docs/screenshots pnpm test:browser` to refresh these images.
 
 ## Setup
+
+Clone these sibling directories first. The hosted practice preview works without installing a wallet.
+
+```sh
+git clone https://github.com/Ansh-699/longtail-rollup-kit.git rollup-kit
+git -C rollup-kit checkout 393ccc8f37169e34152902b6f7e5bac47e758cb0
+git clone https://github.com/Ansh-699/longtail-buffer.git buffer
+cd buffer
+```
+
 
 Needs Rust, the Solana CLI with `cargo-build-sbf` (4.5.0 and platform-tools v1.57 were used), Node 24.10 or later and pnpm 10, and the `@magicblock-labs/ephemeral-validator` npm package installed globally for the delegation tests.
 
@@ -106,7 +115,7 @@ Run `pnpm test:quotes` from a clean checkout with dependencies installed and Chr
 | The keeper pays no fee for a payout that cannot land | Round 4's review suspected it; a keeper pass against a JSON-RPC stand-in showed it first: an owner owed 100 USDC with no USDC token account got a `PayWithdrawal` sent on every pass, and feed-kit sends with `skipPreflight`, so each lands as a failed transaction and costs its fee. On the local rollup (`local-keeper.mjs`, before the fix): 32 failed transactions of the keeper's in 326 s, 160,000 lamports. Now the keeper reads each owner's token account and sends nothing while withdrawals are paused or to one that is closed or frozen |
 | `scripts/deploy.mjs` builds and tests what it deploys | Round 4's review suspected step 2; run as printed with a throwaway id it failed: the tests were built without the id and loaded the deployable binary at the placeholder, so all 112 LiteSVM tests were refused with `IncorrectProgramId`. Now step 1 builds into `target/release-<id>` and step 2 tests that binary built with the same id; run as printed: 133 passed |
 | bufferd decodes every CoinGecko response it uses | `cargo test -p bufferd live -- --ignored` with a paid key: 4 REST tests and one live stream check, all passed. `simple/price` with update times; on-chain prices of wSOL and cbBTC within 1% of them; 30 days of hourly closes (721 bars) giving a volatility; the daily history back before 2021; SOL and BTC perpetuals in `/derivatives` (19 and 50) all carrying funding and open interest. The decoders are feed-kit's, which has its own live tests |
-| The backtest on six years of data | `bufferd backtest` with the key, daily closes from 2021 for SOL and bitcoin, 30 day terms, buffers 5/10/20%, eight edges, margin on and off, 0% and 10% hedge funding: four calls. The table and a recommendation are in `docs/backtest.md`; only derived statistics are stored |
+| The backtest on six years of data | `bufferd backtest` with the key, daily closes from 2021 for SOL and bitcoin, 30 day terms, buffers 5/10/20%, eight edges, margin on and off, 0% and 10% hedge funding: four calls. See [method and commands](docs/backtest.md) |
 | The pricing maths | `cargo test -p pricing`: 22 tests and golden vectors the client's `mark.ts` reproduces |
 | The app builds, serves, and attributes its data | `pnpm build` (Next 16.3.5, 9 routes; rebuilt on `@solana/kit` 8.6.0 on 11 Dec 2026, checks passed again); `next start` on a private port; `node scripts/check-attribution.mjs`: 25 checks passed (every page answers 200 and links "Data by CoinGecko API" and "On-chain data provided by GeckoTerminal"; the API routes refuse an unknown asset, a relay without a key or a login, and a faucet without a key). `features/buffer/attribution.test.ts` fails if a page, or a card that shows market data, lacks the attribution |
 | No secret reaches the browser | `bash scripts/check-bundle.sh` after `pnpm build`, run twice: once built with no keys, once built with the CoinGecko key in the environment. Neither found a secret's name or a key-shaped string in the 190 client files, nor the key's value anywhere in the shipped build (`.next` without its cache). Turbopack had written the key's value into its local build cache (`.next/cache`, never served); the script deletes that cache when it finds a secret there, and it did |
@@ -142,7 +151,7 @@ On a configured network, the Rust service and the app use the following sources.
 
 The terms forbid keeping API data beyond a 24 hour cache. The Rust service reduces responses in memory and posts values to one ephemeral rollup account (the board) that is overwritten every few seconds and cannot be committed to Solana. Solana holds only the product's own outcomes. Service calls run inside a per-minute and monthly budget that refuses to start a polling plan the key cannot carry (`docs/cost.md`). Test fixtures keep the real shape of a response with invented values. Every page links "Data by CoinGecko API" and "On-chain data provided by GeckoTerminal". Practice quotes use only the CoinGecko API.
 
-The backtest (`docs/backtest.md`) set the product's limits. An unhedged pool lost in every case, so the pool is hedged. The gap between the fair cap and the quoted cap is mostly the volatility margin, not the edge: SOL 10% has a median fair cap of 17.0% and quotes 10.5% at the default 35 bps edge, 11.8% at no edge at all. The edge is now one parameter (`QUOTE_EDGE_BPS`), the status endpoint shows the fair cap beside each quoted cap, and the recommendation is 50 bps with the margin kept.
+The [backtest](docs/backtest.md) compares unhedged exposure and simulated hedges. The service shows the fair cap next to the modeled cap. The hedge is paper only. Operators must supply their own API credentials to reproduce the analysis.
 
 Before a mainnet launch, settling money on CoinGecko prices needs either a written agreement or a second source (the `settle_source` byte per asset is there for that).
 
@@ -160,7 +169,7 @@ Before a mainnet launch, settling money on CoinGecko prices needs either a writt
 
 ## Built from 1 Dec 2026
 
-Everything in this repository was written in the hackathon window: the first commit is from 9 Dec 2026 and the last from 11 Dec 2026 (`git log`). That covers the program, the pricing crate, the service, the TypeScript client, the app, the Worker routes, the scripts, the tests and the docs. On 10 Dec: the backtest reproduced with a key and the edge table, the explicit edge and fair caps on the status endpoint, the fee payer's top-up, the exit ramp, the live CoinGecko tests, `scripts/local-e2e.mjs`, the attribution and the bundle checks; then the runs on a local MagicBlock rollup and what they led to (the bound on withdrawal commits, the crank's quiet `Sample`). On 11 Dec: rollup-kit's round 4 adopted (the crank's first run one interval out, one commit intent for a record and its ticket, refusal codes from the kit), `InitConfig` only by the upgrade authority, redemption requests that lapse, `@solana/kit` 8.6.0, the whole fixing on the local rollup, and the keeper's checkpoint for withdrawals waiting on their ticket; then rollup-kit's round 5: the board and the sample crank at a nonce nobody can know in advance, and three fixes round 4's review suspected (the keeper's fee for payouts that cannot land, `deploy.mjs` testing a binary other than the one it deploys, the crank interval equal to the sample spacing).
+The December build includes the Pinocchio program, Rust pricing and reporting, pool accounting, browser simulator, loss limits, historical scenarios and devnet checks. The submission repository contains a reviewed source snapshot.
 
 It builds on two things: `rollup-kit`, written in the same window for all five Long Tail products, and Equinox v2, the author's earlier perpetuals engine on the same stack (not new), from which the custody, checkpoint and close logic were adapted.
 

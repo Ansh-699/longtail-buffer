@@ -54,6 +54,25 @@ try {
         await page.getByText(/modeled cap is below/).waitFor();
       } else {
         assert.ok(cap >= 2);
+        const prices = tick.points.map(p => p[1]);
+        const moves = prices.flatMap((p,i) => prices.slice(0,i).map(v => (p/v - 1) * 100));
+        for (const m of [Math.min(0,...moves),Math.max(0,...moves)]) {
+          if (Math.abs(m) < .005) continue;
+          const node = page.locator(".swings button").filter({hasText:(m>0?"+":"")+m.toFixed(2)+"%"});
+          if (Math.abs(Math.round(m)) > 100) assert.ok(await node.isDisabled());
+          else {
+            await node.click();
+            assert.equal(Number(await page.getByRole("slider").inputValue()),Math.round(m) || 0);
+          }
+        }
+        const budget = page.getByLabel("Maximum loss at expiry", {exact:false});
+        await budget.fill(symbol === "BTC" ? "47.50" : "45");
+        assert.ok(await page.getByRole("button",{name:"Open sample position"}).isDisabled());
+        await page.getByRole("button",{name:"Use $50.00 within limit"}).click();
+        const amount = page.getByLabel("Amount in test USDC");
+        assert.equal(await amount.inputValue(),"50.00");
+        await budget.fill("");
+        await amount.fill("100");
         await click("Open sample position");
         await page.getByText("Estimated value",{exact:false}).waitFor();
         await page.getByRole("slider").press("End");

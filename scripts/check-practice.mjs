@@ -18,7 +18,8 @@ try {
       const now = Date.now();
       const quote = (usd, volBps) => ({
         price: usd * 1e6, volBps, asOf: Math.floor(now / 1000) - (mode === "stale" ? 181 : 0),
-        through: now, points: [[now - 86400000, usd - 1], [now, usd]],
+        through: now, points: Array.from({length:31}, (_,i) => [now - (30-i)*86400000,
+          usd * (i === 0 || i === 30 ? 1 : i === 16 ? .75 : .965 - .012 * Math.min(i,30-i) + .021 * Math.sin(i*2))]),
       });
       return { SOL: quote(mode === "rising" ? 170 : 150, 8000), BTC: quote(90000, 4500), TSLA: mode === "stockMissing" ? undefined : quote(400, 6000) };
     };
@@ -37,7 +38,7 @@ try {
     const shot = async (name) => {
       assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), name + " overflows");
       if (capture && width === 375 && name === "home") await page.screenshot({path: join(capture, "mobile.png"),fullPage:true});
-      if (capture && width === 1440) await page.screenshot({ path: join(capture, name + ".png"), fullPage: true });
+      if (capture && width === 1440) await page.screenshot({ path: join(capture, name + ".png"), fullPage: true, animations:"disabled" });
     };
     await page.goto("/");
     // Wait for hydration and the first painted coin. The canvas is decorative,
@@ -100,6 +101,22 @@ try {
         await amount.fill(invalid);
         assert.ok(await open.isDisabled());
       }
+      await amount.fill("100");
+      const budget = page.getByLabel("Maximum loss at expiry", {exact:false});
+      await budget.fill("1");
+      assert.ok(await open.isDisabled());
+      await budget.fill(asset === "BTC" ? "47.50" : "45");
+      assert.ok(await open.isDisabled());
+      await page.getByRole("button",{name:"Use $50.00 within limit"}).click();
+      assert.equal(await amount.inputValue(),"50.00");
+      assert.ok(await open.isEnabled());
+      await page.getByRole("button",{name:/Try -25%/}).click();
+      assert.equal(await page.getByRole("slider").inputValue(),"-25");
+      await page.getByRole("button",{name:/Try \+33%/}).click();
+      assert.equal(await page.getByRole("slider").inputValue(),"33");
+      if (asset === "SOL") await shot("loss-limit");
+      await page.getByRole("button",{name:"-20%",exact:true}).click();
+      await budget.fill("");
       await amount.fill("100");
       await open.click();
       assert.ok((await page.getByRole("status").filter({ hasText: "Estimated payout" }).innerText()).includes("$" + downside));

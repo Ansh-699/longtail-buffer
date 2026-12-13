@@ -173,3 +173,28 @@ export function modelCap(vol: number, days: number, bufferBps: number) {
   }
   return lo >= 20 ? lo * 10 : 0;
 }
+
+// The program floors the payout, so a size rounded up by one atom can exceed the loss budget.
+export function sizeForLoss(loss: bigint, buffer: number, cash: bigint) {
+  if (loss < 0n || cash < 0n || !Number.isInteger(buffer) || buffer < 0 || buffer >= 10000) throw Error("Invalid risk limit.");
+  const size = loss * 10000n / BigInt(10000 - buffer);
+  return (size < cash ? size : cash) / 10000n * 10000n;
+}
+
+// Use earlier peaks and troughs only. These are daily samples, not intraday extremes.
+export function swings(points: Quote["points"]) {
+  if (points.length < 2) return [];
+  let low = points[0], high = low, last = -1;
+  let fall = { move: 0, from: 0, to: 0 }, rise = fall;
+  for (const [time, value] of points) {
+    if (!Number.isSafeInteger(time) || time <= last || time > 8.64e15 || !Number.isFinite(value) || value <= 0) return [];
+    last = time;
+    const down = (value / high[1] - 1) * 100;
+    const up = (value / low[1] - 1) * 100;
+    if (down < fall.move) fall = { move: down, from: high[0], to: time };
+    if (up > rise.move) rise = { move: up, from: low[0], to: time };
+    if (value > high[1]) high = [time, value];
+    if (value < low[1]) low = [time, value];
+  }
+  return [fall, rise].filter(s => Number.isFinite(s.move) && Math.abs(s.move) >= 0.005);
+}

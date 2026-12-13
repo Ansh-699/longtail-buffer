@@ -300,3 +300,17 @@ h1.asset svg { width:.96em; height:.96em }
   .steps,.risks { grid-template-columns:minmax(0,1fr); font-size:.89rem }
   .steps li { gap:.68rem }
 }
+
+.riskSizer,.swings { display:grid; gap:.68rem; min-width:0; padding-top:1.1rem; border-top:1px solid var(--line) }
+.riskSizer .row,.riskSizer label,.swings button { font-size:.88rem }
+.riskSizer button { width:100% }
+.riskSizer [role="alert"] { margin-top:.4rem }
+.swings h3 { font-size:1.1rem; margin:0; letter-spacing:-.025em }
+.swings .pair button { display:grid; gap:.15rem; text-align:left; padding:.8rem; white-space:normal; border-radius:1rem }
+.swings button[aria-pressed="true"] { background:var(--shade); border-color:var(--accent) }
+.swings button span { font-size:.78rem; color:var(--muted) }
+.swings button strong { font-size:1.28rem; color:var(--accent) }
+@media (prefers-reduced-motion:no-preference) {
+  .scenario circle { transition:cx .18s ease-out, cy .18s ease-out }
+  .swings button:enabled:hover { transform:translateY(-2px) }
+}

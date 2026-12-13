@@ -3,7 +3,7 @@
 import { use, useEffect, useState } from "react";
 import Link from "next/link";
 
-import { CONSTANTS } from "@/clients/buffer/src/index.ts";
+import { CONSTANTS, payoffAtoms } from "@/clients/buffer/src/index.ts";
 import { useAccount } from "@/components/app-providers.tsx";
 import { ActivityLog, Attribution, Card, Shell, Sparkline, cashOf, utc } from "@/components/ui.tsx";
 import { assetBySymbol, configured } from "@/features/buffer/config.ts";
@@ -13,7 +13,7 @@ import { useActions, useBase, useNow, useRollup } from "@/features/buffer/use-bu
 import { Coin } from "@/components/coin.tsx";
 import { Scenario } from "@/components/payoff.tsx";
 import { usePractice } from "@/components/practice-provider.tsx";
-import { buffers, practiceAssets, terms, valuation, type Example, type PracticeAsset } from "@/features/buffer/practice.ts";
+import { buffers, practiceAssets, sizeForLoss, swings, terms, valuation, type Example, type PracticeAsset } from "@/features/buffer/practice.ts";
 
 export default function Buy({ params }: { params: Promise<{ asset: string }> }) {
   const symbol = use(params).asset.toUpperCase();
@@ -171,10 +171,13 @@ export default function Buy({ params }: { params: Promise<{ asset: string }> }) 
   );
 }
 
+const date = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", timeZone: "UTC" });
+
 function Practice({ asset: {symbol, name} }: { asset: PracticeAsset }) {
   const { state, act, ready, market, loading } = usePractice()!;
   const [text, setText] = useState("100");
   const [move, setMove] = useState(-20);
+  const [budget, setBudget] = useState("");
   const [id, setId] = useState<number | null>(null);
   const [settledPosition, setSettled] = useState<Example | null>(null);
   const settled = !!settledPosition;
@@ -191,6 +194,11 @@ function Practice({ asset: {symbol, name} }: { asset: PracticeAsset }) {
   const mark = p && valuation(p, tick);
   const amount = locked?.amount ?? parseUsd(text);
   const valid = amount !== null && amount >= CONSTANTS.MIN_NOTIONAL;
+  const history = tick && !settled ? swings(tick.points) : [];
+  const loss = valid ? amount - payoffAtoms(0n, 1n, amount, buffer, cap) : 0n;
+  const limit = parseUsd(budget);
+  const sized = limit === null ? 0n : sizeForLoss(limit, buffer, state.cash);
+  const overLimit = !locked && !!budget && (limit === null || loss > limit);
   const full = !p && !settled && state.open.length >= CONSTANTS.MAX_POSITIONS;
   const insufficient = !p && !settled && valid && amount > state.cash;
   function select(value: number | null) {
@@ -198,7 +206,7 @@ function Practice({ asset: {symbol, name} }: { asset: PracticeAsset }) {
     window.history.replaceState(null, "", location.pathname + (value ? "?position=" + value : ""));
   }
   function submit() {
-    if (!valid) return;
+    if (!valid || overLimit) return;
     if (settled) {
       setSettled(null);
       setText("100");
@@ -221,6 +229,19 @@ function Practice({ asset: {symbol, name} }: { asset: PracticeAsset }) {
         <h2>Payoff at expiry</h2>
         {cap > 0 ? <>
           <Scenario symbol={symbol} strike={strike} buffer={buffer} cap={cap} amount={valid ? amount : 0n} move={move} change={setMove} settled={settled}/>
+          {history.length > 0 && <section className="swings" aria-label="Recent price moves">
+            <h3>What if a recent move repeats?</h3>
+            <p className="muted">Largest swings in 30 days of daily samples. Try the nearest whole percent at expiry. The same move could take longer or never happen.</p>
+            <div className="pair">{history.map(({move,from,to}) => {
+              const rounded = Math.round(move);
+              const inRange = Math.abs(rounded) <= 100;
+              return <button className="quiet" key={from + ":" + to} aria-pressed={inRange && rounded === move} disabled={!inRange} onClick={() => setMove(rounded)}>
+                <span>{date.format(from)} – {date.format(to)}</span>
+                <strong>{move > 0 ? "+" : ""}{move.toFixed(2)}%</strong>
+                <span>{inRange ? "Try " + (rounded > 0 ? "+" : "") + rounded + "%" : "Outside slider range"}</span>
+              </button>;
+            })}</div>
+          </section>}
           <p className="muted">Choose a hypothetical expiry price. The entry price and cap lock when you open a practice position.</p>
           <Attribution onchain={false}/>
         </> : <p role="status" className="empty">{loading ? "Fetching a market quote…" : tick ? "The modeled cap is below 2%. No offer is available." : "A fresh price and market history are required to open a position."}</p>}
@@ -245,12 +266,28 @@ function Practice({ asset: {symbol, name} }: { asset: PracticeAsset }) {
         {!p && !settled && <div className="presets" role="group" aria-label="Position size shortcuts">
           {["50","100","250","500"].map(n => <button type="button" key={n} aria-pressed={text === n} disabled={Number(n)*1e6 > Number(state.cash)} onClick={() => setText(n)}>${n}</button>)}
         </div>}
+        {!locked && <div className="riskSizer">
+          {valid && <div className="row"><span>Loss if {symbol} falls to zero</span><strong>${usd(loss)}</strong></div>}
+          <label>Maximum loss at expiry (optional)
+            <input inputMode="decimal" placeholder="Enter a limit in test USDC" value={budget}
+              aria-invalid={!!budget && limit === null} onChange={e => setBudget(e.target.value)} />
+          </label>
+          {budget && <div aria-live="polite">
+            {limit === null ? "Enter a dollar amount with up to six decimals." : sized < CONSTANTS.MIN_NOTIONAL ?
+              "No position of at least $20 fits your cash and loss limit." :
+              <button className="quiet" onClick={() => setText(usd(sized).replace(/,/g, ""))}>
+                Use ${usd(sized)} within limit
+              </button>}
+            {limit !== null && overLimit && <p role="alert">This amount exceeds your loss limit.</p>}
+          </div>}
+          <p className="muted">Applies to this quote at expiry only. Early exits can lose more.</p>
+        </div>}
         {!valid && <span role="alert">Enter at least 20 test USDC with up to six decimal places.</span>}
         {full && <p role="alert">All eight slots are in use. <Link href="/positions">Close a position</Link> before opening another.</p>}
         {insufficient && <p role="alert">Not enough cash. <Link href="/positions">Deposit practice funds</Link>.</p>}
         {id && ready && !p && <p role="alert">This position is no longer available. <Link href="/positions">Review activity</Link>.</p>}
         {valid && cap > 0 && <ul className="outcomes">{outcomes(amount,buffer,cap).map(o => <li key={o.label}>{o.label}<strong>${usd(o.payout)}</strong></li>)}</ul>}
-        <button className="big" disabled={!ready || !valid || !cap || full || insufficient || (!!id && !p)} onClick={submit}>
+        <button className="big" disabled={!ready || !valid || overLimit || !cap || full || insufficient || (!!id && !p)} onClick={submit}>
           {settled ? "Try another amount" : p ? "Settle at this price" : "Open sample position"}
         </button>
         <Link className="viewCash" href="/positions">{p ? "Manage position or exit early" : "View positions and cash"}</Link>
