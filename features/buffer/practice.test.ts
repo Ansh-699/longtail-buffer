@@ -1,9 +1,14 @@
 import { expect, it } from "vitest";
-import { USDC, lockAtoms, mark } from "@/clients/buffer/src/index.ts";
-import { apply, balances, earlyExit, initial, modelCap, restore, type Event } from "./practice.ts";
+import { USDC, lockAtoms, mark, payoffAtoms } from "@/clients/buffer/src/index.ts";
+import { apply, balances, current, valuation, initial, modelCap, restore, type Event } from "./practice.ts";
 import { capacity } from "./model.ts";
 
-const buy = {kind: "buy", amount: 100n * USDC + 1n, symbol: "SOL"} as const;
+const now = 1_800_000_000;
+const market = {
+  SOL: {price: 150_000_000, volBps: 8000, asOf: now},
+  BTC: {price: 90_000_000_000, volBps: 4500, asOf: now},
+};
+const buy = {kind: "buy", amount: 100n * USDC + 1n, symbol: "SOL", market} as const;
 
 it("conserves every atom through partial market losses, upside caps, withdrawals and pool requests", () => {
   const events: string[] = [];
@@ -18,11 +23,12 @@ it("conserves every atom through partial market losses, upside caps, withdrawals
   step({kind:"deposit",amount:50n * USDC});
   step({kind:"provide",amount:100n * USDC});
   step(buy);
-  expect(balances(state).locked).toBe(11_200_001n);
+  const cap = modelCap(.8,30,1000);
+  expect(balances(state).locked).toBe(lockAtoms(buy.amount, cap));
   step({kind:"redeem"});
   step({kind:"settle",id:1,move:100});
-  expect(state.cash).toBe(961_200_000n);
-  expect(balances(state).mine).toBeLessThan(100n * USDC);
+  expect(state.cash).toBe(950n * USDC + payoffAtoms(2n, 1n, buy.amount, 1000, cap) - buy.amount);
+  expect(balances(state).mine!).toBeLessThan(100n * USDC);
   expect(() => apply(state,{kind:"settle",id:1,move:100})).toThrow(/closed/);
   step({kind:"release"});
   expect(state.owned).toBe(0n);
@@ -37,14 +43,14 @@ it("conserves every atom through partial market losses, upside caps, withdrawals
 
 it("requires an outstanding early exit and settles it exactly once", () => {
   let state = apply(initial,buy);
-  const paid = earlyExit(state.open[0]);
+  const paid = valuation(state.open[0], market.SOL)!.exit;
   state = apply(state,{kind:"request",id:1});
   state = apply(state,{kind:"cancel",id:1});
-  expect(() => apply(state,{kind:"fill",id:1})).toThrow();
-  state = apply(apply(state,{kind:"request",id:1}),{kind:"fill",id:1});
+  expect(() => apply(state,{kind:"fill",id:1,market})).toThrow();
+  state = apply(apply(state,{kind:"request",id:1}),{kind:"fill",id:1,market});
   expect(state.cash).toBe(initial.cash - buy.amount + paid);
   expect(state.pool).toBe(initial.pool + buy.amount - paid);
-  expect(() => apply(state,{kind:"fill",id:1})).toThrow();
+  expect(() => apply(state,{kind:"fill",id:1,market})).toThrow();
 });
 
 it("rejects invalid or unaffordable events, stale IDs and a ninth position", () => {
@@ -76,4 +82,32 @@ it("quotes the highest step that covers the edge across the stress band", () => 
   expect(cap).toBeGreaterThanOrEqual(200);
   expect(feasible(cap)).toBe(true);
   expect(feasible(cap+10)).toBe(false);
+});
+
+it("locks the market strike and cap but revalues exits and pool shares as prices move", () => {
+  const state = apply(initial,buy);
+  const p = state.open[0];
+  const rising = { ...market.SOL, price: 170_000_000, asOf: now + 60 };
+  expect(p.strike).toBe(market.SOL.price);
+  expect(p.cap).toBe(modelCap(.8,30,1000));
+  expect(valuation(p,rising)!.exit).toBeGreaterThan(valuation(p,market.SOL)!.exit);
+  expect(balances(state,{ SOL: rising }).nav!).toBeLessThan(balances(state,market).nav!);
+  expect(valuation(p,{...rising,asOf: now - 1})).toBeNull();
+  expect(balances(state).nav).toBeNull();
+  expect(() => apply(state,{ kind:"provide",amount: USDC })).toThrow(/marks/);
+  const requested = apply(state,{kind:"request",id:1});
+  expect(() => apply(requested,{kind:"fill",id:1})).toThrow(/current exit quote/);
+  const settled = apply(state,{ kind:"settle",id:1,move:100,market:{ SOL: {...rising, volBps: 2000} } });
+  expect(settled.history[0].amount).toBe(payoffAtoms(2n,1n,p.amount,1000,p.cap));
+});
+
+it("accepts only fresh, valid market inputs and never invents a missing offer", () => {
+  const tick = { ...market.SOL, through: now * 1000, points: [[1,149],[2,150]] as [number,number][] };
+  expect(current({SOL:tick}, now)).toEqual({SOL:tick});
+  for (const change of [{asOf:now-181},{asOf:now+31},{through:(now - 10801)*1000},{price:0},{volBps:-10},{points:[]}]) {
+    expect(current({SOL:{...tick,...change}},now)).toEqual({});
+  }
+  for (const tape of [undefined, {}, {SOL: {...market.SOL,volBps:1000}}]) {
+    expect(() => apply(initial,{...buy,market:tape})).toThrow(/current market quote/);
+  }
 });

@@ -20,12 +20,42 @@ try {
     const click=name=>page.getByRole("button",{name,exact:true}).click();
     const link=name=>page.getByRole("link",{name,exact:true}).click();
     const text=name=>page.getByText(name,{exact:true}).waitFor();
+    const feed = page.waitForResponse(origin + "/api/market");
     await page.goto(origin, {waitUntil:"networkidle"});
-    await link("Try SOL with a buffer");
-    await click("Open sample position");
-    await page.getByRole("slider").press("End");
-    await click("Settle at this price");
-    await page.getByRole('status').filter({hasText:/Settled.*111.20/}).waitFor();
+    const response = await feed;
+    assert.equal(response.status(), 200);
+    assert.match(response.headers()["cache-control"], /no-store/);
+    const body = await response.text();
+    assert.doesNotMatch(body, /x-cg-pro-api-key|COINGECKO_API_KEY|CG-[A-Za-z0-9]{20}/i);
+    const {market, attribution} = JSON.parse(body);
+    assert.match(attribution, /CoinGecko/);
+    let traded = false;
+    for (const symbol of ["SOL","BTC"]) {
+      const tick = market[symbol];
+      assert.ok(tick && tick.volBps > 0 && tick.price > 0 && tick.points.length >= 29, symbol + " needs valid pricing history");
+      const age = Date.now() - tick.asOf * 1000;
+      assert.ok(age >= -30_000 && age <= 180_000 && tick.through >= Date.now() - 10_800_000, symbol + " must be fresh");
+      const spot = "$" + (tick.price / 1e6).toLocaleString("en-US", {minimumFractionDigits:2, maximumFractionDigits:2});
+      await page.getByRole("link", {name:"Try " + symbol + " with a buffer"}).getByText(spot,{exact:true}).waitFor();
+      await link("Try " + symbol + " with a buffer");
+      await page.locator("svg.spark path").waitFor();
+      const cap = parseFloat(await page.locator(".terms strong").last().innerText());
+      if (!Number.isFinite(cap)) {
+        assert.ok(await page.getByRole("button", {name:"Open sample position"}).isDisabled());
+        await page.getByText(/modeled cap is below/).waitFor();
+      } else {
+        assert.ok(cap >= 2);
+        await click("Open sample position");
+        await page.getByText("Estimated value",{exact:false}).waitFor();
+        await page.getByRole("slider").press("End");
+        await click("Settle at this price");
+        const paid = page.getByRole("status").filter({hasText:"Settled"}).locator("strong");
+        assert.equal(await paid.innerText(), "$" + (100 + cap).toFixed(2));
+        traded = true;
+      }
+      await link("Buy");
+    }
+    assert.ok(traded, "At least one valid offer is needed to verify settlement.");
     await link("Earn");
     await click("Add to pool");
     await click("Request redemption");
@@ -38,6 +68,8 @@ try {
     for(const [path, heading] of Object.entries({"/":"Choose your buffer","/buy/SOL":"Solana buffer","/buy/BTC":"Bitcoin buffer","/how":"How it works","/status":"Practice status","/positions":"Your positions","/earn":"Liquidity pool"})){
       await page.goto(origin+path);
       await page.getByRole("heading",{name:heading,exact:true}).waitFor();
+      await page.locator(".marketNotice").getByText(/As of/).waitFor();
+      assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth), path + " overflow");
       const payload=await page.request.get(origin+path,{headers:{RSC:"1"}});
       assert.equal(payload.status(),200);
       assert.match(payload.headers()["content-type"],/^text\/x-component/);
@@ -47,8 +79,9 @@ try {
     assert.equal(segment.status(), 204);
     assert.equal((await page.request.get(origin+"/.env")).status(),404);
     assert.equal((await page.request.post(origin+"/")).status(),405);
+    assert.equal((await page.request.post(origin+"/api/market")).status(),405);
     assert.deepEqual(errors,[]);
-    console.log("PASS",origin,"mobile practice, deep links, browser isolation");
+    console.log("PASS",origin,"CoinGecko feed, modeled terms, mobile practice, deep links, browser isolation");
 } finally {
     if(errors.length) console.error(errors.slice(0,5));
     await browser.close();

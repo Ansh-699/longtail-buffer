@@ -3,6 +3,8 @@
 import { useId, useState } from "react";
 import { payoff, payoffAtoms } from "@/clients/buffer/src/index.ts";
 import { payoffCurve, pct, usd } from "@/features/buffer/model.ts";
+import { usePractice } from "./practice-provider.tsx";
+import { Attribution, utc } from "./ui.tsx";
 import { modelCap } from "@/features/buffer/practice.ts";
 
 export function PayoffDiagram({ bufferBps, capBps, move = 0 }: { bufferBps: number; capBps: number; move?: number }) {
@@ -38,8 +40,8 @@ export function PayoffDiagram({ bufferBps, capBps, move = 0 }: { bufferBps: numb
   </svg>;
 }
 
-export function Scenario({symbol, buffer, cap, amount, move, change, settled = false}: {
-  symbol: string; buffer: number; cap: number; amount: bigint; move: number; change: (x:number)=>void; settled?: boolean;
+export function Scenario({symbol, buffer, cap, amount, move, change, strike, settled = false}: {
+  symbol: string; buffer: number; cap: number; amount: bigint; move: number; change: (x:number)=>void; settled?: boolean; strike?: number;
 }) {
   const payout = payoffAtoms(BigInt(100 + move), 100n, amount, buffer, cap);
   const holding = amount * BigInt(100 + move) / 100n;
@@ -52,6 +54,7 @@ export function Scenario({symbol, buffer, cap, amount, move, change, settled = f
       <label><span className="row"><span>{symbol} change at expiry</span><strong className="num">{move > 0 ? "+" : ""}{move}%</strong></span>
         <input type="range" min="-100" max="100" value={move} disabled={settled} onChange={e => change(e.target.valueAsNumber)} />
       </label>
+      {strike !== undefined && <p className="muted num">Entry ${usd(strike)} · Scenario ${usd(strike * (100 + move) / 100)}</p>}
       {!settled && <div className="presets" role="group" aria-label="Price scenarios">
         {[-40, -20, -5, 0, 20, 40].map(n => <button type="button" key={n} aria-pressed={move === n} onClick={() => change(n)}>{n > 0 ? "+" : ""}{n}%</button>)}
       </div>}
@@ -66,31 +69,39 @@ export function Scenario({symbol, buffer, cap, amount, move, change, settled = f
 }
 
 export function Compare() {
-  const [asset, setAsset] = useState("SOL");
-  const [vol, setVol] = useState(80);
+  const practice = usePractice();
+  const [asset, setAsset] = useState<"SOL" | "BTC" | "TSLA">("SOL");
+  const [custom, setCustom] = useState<number | null>(practice ? null : 80);
+  const tick = practice?.market[asset];
+  const vol = custom ?? (tick ? tick.volBps / 100 : null);
   const [days, setDays] = useState(30);
   const [buffer, setBuffer] = useState(1000);
   const [move, setMove] = useState(-20);
-  const cap = modelCap(vol / 100, days, buffer);
+  const cap = vol ? modelCap(vol / 100, days, buffer) : 0;
   return <>
   <div className="desk">
     <section className="card wide">
       <h2>Compare a $100 position</h2>
-      {cap ? <Scenario symbol={asset} buffer={buffer} cap={cap} amount={100_000_000n} move={move} change={setMove} /> :
+      {vol === null ? <p className="empty" role="status">{practice?.loading ? "Fetching market history…" : "No current market history. Set volatility manually to explore a scenario."}</p> :
+      cap ? <Scenario symbol={asset} strike={tick?.price} buffer={buffer} cap={cap} amount={100_000_000n} move={move} change={setMove} /> :
         <p role="status" className="empty">The modeled cap is below 2%. No quote is available for these conditions. Try a longer term or a smaller buffer.</p>}
     </section>
     <section className="card">
-      <h2>Illustrative terms</h2>
+      <h2>Model assumptions</h2>
+      {tick && <p className="muted">{asset === "TSLA" ? "Tesla xStock" : asset} · ${usd(tick.price)} at {utc(tick.asOf)}<br/>Realized volatility {pct(tick.volBps)}</p>}
       <label>Example underlying<select value={asset} onChange={e => {
-        setAsset(e.target.value); setVol(e.target.value === "SOL" ? 80 : e.target.value === "BTC" ? 45 : 60);
+        setAsset(e.target.value as typeof asset);
+        setCustom(practice ? null : 80);
       }}><option>SOL</option><option>BTC</option><option value="TSLA">Tokenized Tesla</option></select></label>
       <div className="pair">
         <label>Term<select value={days} onChange={e => setDays(Number(e.target.value))}>{[7,30].map(n => <option key={n} value={n}>{n} days</option>)}</select></label>
         <label>Buffer<select value={buffer} onChange={e => setBuffer(Number(e.target.value))}>{[500,1000,2000].map(n => <option key={n} value={n}>{pct(n)}</option>)}</select></label>
       </div>
-      <label>Annual volatility · {vol}%<input type="range" value={vol} min="10" max="150" onChange={e => setVol(e.target.valueAsNumber)} /></label>
+      <label>Annual volatility · {vol === null ? "Set manually" : vol + "%"}{custom !== null && " (scenario)"}<input type="range" value={vol ?? 10} step="0.01" min="10" max={Math.max(150, Math.ceil((tick?.volBps ?? 0) / 100))} onChange={e => setCustom(e.target.valueAsNumber)} /></label>
+      {custom !== null && tick && <button className="quiet" onClick={() => setCustom(null)}>Use realized volatility</button>}
       <div className="row">Modeled cap<strong>{cap ? "+" + pct(cap) : "Unavailable"}</strong></div>
-      <p className="muted">These examples use assumed volatility and zero drift. The model reserves 0.45% for fees and margin before a volatility stress test. Only approved series can be bought.</p>
+      <p className="muted">The model assumes zero drift and reserves 0.45% before testing a range of volatility. Market estimates use 30 days of hourly prices. Changing the slider substitutes your own assumption.</p>
+      {tick && <Attribution onchain={false} />}
     </section>
   </div>
   {cap > 0 && <section className="card wide">

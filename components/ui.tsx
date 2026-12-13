@@ -92,7 +92,20 @@ export function Shell({ children, cash }: { children: React.ReactNode; cash?: bi
 }
 
 export function PracticeNotice() {
-  return <p className="notice" role="status">Practice mode. All amounts are simulated. No wallet or real funds are used.</p>;
+  const { market, loading, refresh } = usePractice()!;
+  const stamp = Math.min(market.SOL?.asOf ?? Infinity, market.BTC?.asOf ?? Infinity);
+  return <div className="marketNotice">
+    <p className="notice">Practice mode. Balances and payouts are simulated.</p>
+    <p className="attribution" role="status">
+      <a href={COINGECKO_API_URL} target="_blank" rel="noreferrer">Data by CoinGecko API</a> ·{" "}
+      {loading ? "Fetching prices…" : Number.isFinite(stamp) && <>As of {utc(stamp)}</>}
+      {!loading && (!market.SOL || !market.BTC) && <> {["SOL","BTC"].filter(s => !market[s as "SOL" | "BTC"]).join(" and ")} price unavailable or stale. <button className="retry" onClick={refresh}>Retry</button></>}
+    </p>
+  </div>;
+}
+
+export function utc(seconds: number) {
+  return new Date(seconds * 1000).toISOString().slice(11, 19) + " UTC";
 }
 
 /** The CoinGecko API page and the GeckoTerminal site, as the attribution links them. */

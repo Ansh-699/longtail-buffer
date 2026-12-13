@@ -1,18 +1,40 @@
-import { CONSTANTS, USDC, exitCeilingAtoms, lockAtoms, mark, payoffAtoms, type AssetInfo } from "@/clients/buffer/src/index.ts";
+import { CONSTANTS, USDC, exitCeilingAtoms, lockAtoms, mark, payoffAtoms, positionValue, type AssetInfo } from "@/clients/buffer/src/index.ts";
+import type { Market, Quote } from "@/deploy/cloudflare/market.ts";
 import { DAY } from "./model.ts";
 
 type Symbol = AssetInfo["symbol"];
-export const sampleTerms = {
-  SOL: { buffer: 1000, cap: 1120, vol: 0.8 },
-  BTC: { buffer: 500, cap: 530, vol: 0.45 },
-} as const;
-export type Example = { id: number; symbol: Symbol; amount: bigint; exiting: boolean };
-export type Event =
+export const buffers = { SOL: 1000, BTC: 500 } as const;
+export type Tick = Pick<Quote, "price" | "volBps" | "asOf">;
+type Tape = Partial<Record<Symbol, Tick>>;
+export type Example = { id: number; symbol: Symbol; amount: bigint; exiting: boolean; strike: number; opened: number; cap: number };
+
+function valid(tick: Tick | undefined): tick is Tick {
+  return !!tick && [tick.price, tick.volBps, tick.asOf].every(n => Number.isSafeInteger(n) && n > 0);
+}
+
+export function current(market: Market | null, now: number): Market {
+  const fresh: Market = {};
+  for (const symbol of ["SOL", "BTC", "TSLA"] as const) {
+    const q = market?.[symbol];
+    if (valid(q) && q.asOf >= now - 180 && q.asOf <= now + 30 && q.through >= (now - 10800) * 1000 &&
+        q.through <= (now + 60) * 1000 && Array.isArray(q.points) && q.points.length >= 2 &&
+        q.points.every(point => Array.isArray(point) && point[1] > 0 && point.every(Number.isFinite))) fresh[symbol] = q;
+  }
+  return fresh;
+}
+
+export function terms(symbol: Symbol, q?: Tick) {
+  const buffer = buffers[symbol];
+  return { buffer, cap: valid(q) ? modelCap(q.volBps / 1e4, 30, buffer) : 0 };
+}
+
+export type Event = (
   | { kind: "buy"; symbol: Symbol; amount: bigint }
   | { kind: "settle"; id: number; move: number }
   | { kind: "request" | "cancel" | "fill"; id: number }
   | { kind: "deposit" | "withdraw" | "provide"; amount: bigint }
-  | { kind: "redeem" | "release" };
+  | { kind: "redeem" | "release" }
+) & { market?: Tape };
 export const initial = {
   cash: 1000n * USDC, wallet: 1000n * USDC, pool: 10000n * USDC,
   shares: 10000n * USDC, owned: 0n, redeeming: 0n, next: 1,
@@ -22,44 +44,52 @@ export type Ledger = typeof initial;
 
 export function settlement(p: Example, move: number) {
   if (!Number.isInteger(move) || move < -100 || move > 100) throw Error("Choose a move between −100% and +100%.");
-  const { buffer, cap } = sampleTerms[p.symbol];
-  return payoffAtoms(BigInt(100 + move), 100n, p.amount, buffer, cap);
+  return payoffAtoms(BigInt(100 + move), 100n, p.amount, buffers[p.symbol], p.cap);
 }
 
-// A halfway exit at an unchanged spot, with 25 basis points of spread.
-function halfway(p: Example) {
-  const { buffer, cap, vol } = sampleTerms[p.symbol];
-  return Number(p.amount) * mark(1, buffer / 10000, cap / 10000, vol, 0, 15 / 365);
-}
-export function earlyExit(p: Example) {
-  const { buffer, cap } = sampleTerms[p.symbol];
-  const ceiling = exitCeilingAtoms({ notional: p.amount, bufferBps: buffer, capBps: cap, strike: 100n, life: 30 * DAY, expiry: BigInt(30 * DAY) }, 100n, 15 * DAY);
-  const offer = BigInt(Math.floor(halfway(p) * 0.9975));
-  return offer < ceiling ? offer : ceiling;
+export function valuation(p: Example, tick?: Tick) {
+  if (!valid(tick) || tick.asOf < p.opened) return null;
+  const life = 30 * DAY;
+  const position = { notional: p.amount, bufferBps: buffers[p.symbol], capBps: p.cap,
+    strike: BigInt(p.strike), life, expiry: BigInt(p.opened + life) };
+  const price = BigInt(tick.price);
+  const value = positionValue(position, { price, volBps: tick.volBps, fwdBps: 0 }, tick.asOf);
+  const ceiling = exitCeilingAtoms(position, price, tick.asOf);
+  const offer = BigInt(Math.floor(value * 0.9975));
+  return { value: BigInt(Math.floor(value)), exit: offer < ceiling ? offer : ceiling };
 }
 
-export function balances(s: Ledger) {
+export function balances(s: Ledger, market?: Tape) {
   const escrow = s.open.reduce((n, p) => n + p.amount, 0n);
-  const locked = s.open.reduce((n, p) => n + lockAtoms(p.amount, sampleTerms[p.symbol].cap), 0n);
-  const nav = s.open.reduce((n, p) => n + p.amount - BigInt(Math.floor(halfway(p))), s.pool);
-  return { locked, escrow, nav, mine: s.owned * nav / s.shares, available: s.pool - locked };
+  const locked = s.open.reduce((n, p) => n + lockAtoms(p.amount, p.cap), 0n);
+  let nav: bigint | null = s.pool;
+  for (const p of s.open) {
+    const mark = valuation(p, market?.[p.symbol]);
+    if (!mark) { nav = null; break; }
+    nav += p.amount - mark.value;
+  }
+  return { locked, escrow, nav, mine: nav === null ? null : s.owned * nav / s.shares, available: s.pool - locked };
 }
 
 export function apply(s: Ledger, e: Event): Ledger {
   const t = { ...s };
-  const { nav } = balances(s);
+  const { nav } = balances(s, e.market);
   const amount = "amount" in e ? e.amount : 0n;
   if ("amount" in e && (typeof amount !== "bigint" || amount <= 0n)) throw Error("Enter a positive amount.");
   let label: string;
   switch (e.kind) {
-    case "buy":
-      if (!Object.hasOwn(sampleTerms, e.symbol) || amount < CONSTANTS.MIN_NOTIONAL) throw Error("Choose SOL or BTC and at least 20 USDC.");
+    case "buy": {
+      if (!Object.hasOwn(buffers, e.symbol) || amount < CONSTANTS.MIN_NOTIONAL) throw Error("Choose SOL or BTC and at least 20 USDC.");
       if (s.open.length >= CONSTANTS.MAX_POSITIONS) throw Error("Settle a position before opening another.");
-      t.open = [...s.open, { id: s.next, symbol: e.symbol, amount, exiting: false }];
+      const tick = e.market?.[e.symbol];
+      const { cap } = terms(e.symbol, tick);
+      if (!tick || !cap) throw Error("A current market quote is required.");
+      t.open = [...s.open, { id: s.next, symbol: e.symbol, amount, exiting: false, strike: tick.price, opened: tick.asOf, cap }];
       t.next++;
       t.cash -= amount;
       label = "Opened " + e.symbol;
       break;
+    }
     case "settle": case "request": case "cancel": case "fill": {
       const p = s.open.find(({ id }) => id === e.id);
       if (!p) throw Error("This position is already closed.");
@@ -70,7 +100,8 @@ export function apply(s: Ledger, e: Event): Ledger {
         label = (exiting ? "Exit requested · " : "Exit cancelled · ") + p.symbol;
       } else {
         if (e.kind === "fill" && !p.exiting) throw Error("Request an exit first.");
-        const paid = e.kind === "settle" ? settlement(p, e.move) : earlyExit(p);
+        const paid = e.kind === "settle" ? settlement(p, e.move) : valuation(p, e.market?.[p.symbol])?.exit;
+        if (paid === undefined) throw Error("A current exit quote is required.");
         t.cash += paid;
         t.pool += p.amount - paid;
         t.open = s.open.filter((item) => item !== p);
@@ -87,6 +118,7 @@ export function apply(s: Ledger, e: Event): Ledger {
       break;
     }
     case "provide": {
+      if (nav === null) throw Error("Wait for current pool marks.");
       const minted = amount * s.shares / nav;
       if (!minted) throw Error("Increase the amount to receive shares.");
       t.cash -= amount;
@@ -103,6 +135,7 @@ export function apply(s: Ledger, e: Event): Ledger {
       break;
     case "release": {
       if (!s.redeeming) throw Error("Request redemption first.");
+      if (nav === null) throw Error("Wait for current pool marks.");
       const value = s.redeeming * nav / s.shares;
       t.cash += value;
       t.pool -= value;

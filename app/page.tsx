@@ -11,22 +11,26 @@ import { Sculpture } from "@/components/sculpture.tsx";
 import { Scenario } from "@/components/payoff.tsx";
 import { BUFFER_CONFIG, configured } from "@/features/buffer/config.ts";
 import { buyable, freshPrice, listingFor, offer, pct, usd } from "@/features/buffer/model.ts";
-import { sampleTerms } from "@/features/buffer/practice.ts";
+import { buffers, terms } from "@/features/buffer/practice.ts";
+import { usePractice } from "@/components/practice-provider.tsx";
 import { useBase, useNow, useRollup } from "@/features/buffer/use-buffer.ts";
 
 export default function Home() {
   const account = useAccount();
+  const practice = usePractice();
   const {data:rollup, error} = useRollup(account.address);
   const base = useBase(account.address).data;
   const now = useNow();
   const [move, setMove] = useState(-20);
   const [symbol, setSymbol] = useState<"SOL" | "BTC">("SOL");
   const offers = BUFFER_CONFIG.assets.map(asset => {
-    const terms = sampleTerms[asset.symbol];
-    if (!configured()) return terms;
+    if (practice) {
+      const model = terms(asset.symbol, practice.market[asset.symbol]);
+      return model.cap ? model : null;
+    }
     if (error) return null;
     const listing = listingFor(buyable(rollup?.table ?? null, rollup?.board ?? null, asset.index, now), 30);
-    const quote = offer(listing, rollup?.board ?? null, CONSTANTS.BUFFER_TIERS.indexOf(terms.buffer), now);
+    const quote = offer(listing, rollup?.board ?? null, CONSTANTS.BUFFER_TIERS.indexOf(buffers[asset.symbol]), now);
     return quote.ok ? {buffer: quote.bufferBps, cap: quote.capBps} : null;
   });
   const selected = offers[BUFFER_CONFIG.assets.findIndex(a => a.symbol === symbol)];
@@ -50,17 +54,18 @@ export default function Home() {
           {BUFFER_CONFIG.assets.map((asset, i) => {
             const price = rollup?.board?.assets[asset.index];
             const quote = offers[i];
+            const tick = practice?.market[asset.symbol];
             return <Link key={asset.symbol} className="quote" href={"/buy/"+asset.symbol}
               aria-label={(configured() ? "Buy " : "Try ") + asset.symbol + " with a buffer"}
               onPointerEnter={e => { if (e.pointerType !== "touch") setSymbol(asset.symbol); }}
               onFocus={() => setSymbol(asset.symbol)}>
               <span className="asset"><Coin symbol={asset.symbol}/><strong>{asset.name}
-                <small>{configured() && freshPrice(price, now) ? "$"+usd(price.price) : asset.symbol}</small>
+                <small>{tick ? "$" + usd(tick.price) : configured() && freshPrice(price, now) ? "$"+usd(price.price) : asset.symbol}</small>
               </strong></span>
               {quote && !error ? <>
                 <span className="term">Loss buffer<strong>{pct(quote.buffer)}</strong></span>
-                <span className="term cap">Gain cap<strong>+{pct(quote.cap)}</strong></span>
-              </> : <span className="pending">Waiting for a current offer.</span>}
+                <span className="term cap">{practice ? "Model cap" : "Gain cap"}<strong>+{pct(quote.cap)}</strong></span>
+              </> : <span className="pending">{tick ? "Modeled cap below 2%" : practice && !practice.loading ? "No current offer" : "Waiting for a current offer."}</span>}
               <span className="next"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                 <path d="M4 12h15m-6-6 6 6-6 6" />
               </svg></span>
@@ -79,9 +84,9 @@ export default function Home() {
             <button key={a.symbol} aria-pressed={a.symbol === symbol} onClick={() => setSymbol(a.symbol)}><Coin symbol={a.symbol} />{a.symbol}</button>)}</div>
         </div>
         {selected ? <>
-          <Scenario symbol={symbol} {...selected} amount={100_000_000n} move={move} change={setMove} />
-          {configured() && <Attribution />}
-        </> : <p className="empty" role="status">Waiting for a fresh {symbol} quote.</p>}
+          <Scenario symbol={symbol} strike={practice?.market[symbol]?.price} {...selected} amount={100_000_000n} move={move} change={setMove} />
+          <Attribution onchain={configured()} />
+        </> : <p className="empty" role="status">{practice?.market[symbol] ? "The modeled cap is below 2%. No offer is available." : "Waiting for a fresh " + symbol + " quote."}</p>}
         <Link className="more" href="/how">Compare terms, volatility and risks ↗</Link>
       </section>
     </Shell>

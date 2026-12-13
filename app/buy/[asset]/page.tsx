@@ -5,7 +5,7 @@ import Link from "next/link";
 
 import { CONSTANTS, type AssetInfo } from "@/clients/buffer/src/index.ts";
 import { useAccount } from "@/components/app-providers.tsx";
-import { ActivityLog, Attribution, Card, Shell, Sparkline, cashOf } from "@/components/ui.tsx";
+import { ActivityLog, Attribution, Card, Shell, Sparkline, cashOf, utc } from "@/components/ui.tsx";
 import { assetBySymbol, configured } from "@/features/buffer/config.ts";
 import { DAY, buyable, capacity, depositNeeded, freshPrice, listingFor, minCap, offer, outcomes, parseUsd, pct, usd } from "@/features/buffer/model.ts";
 import { useActions, useBase, useNow, useRollup } from "@/features/buffer/use-buffer.ts";
@@ -13,7 +13,7 @@ import { useActions, useBase, useNow, useRollup } from "@/features/buffer/use-bu
 import { Coin } from "@/components/coin.tsx";
 import { Scenario } from "@/components/payoff.tsx";
 import { usePractice } from "@/components/practice-provider.tsx";
-import { sampleTerms } from "@/features/buffer/practice.ts";
+import { buffers, terms, valuation, type Example } from "@/features/buffer/practice.ts";
 
 export default function Buy({ params }: { params: Promise<{ asset: string }> }) {
   const asset = assetBySymbol(use(params).asset);
@@ -55,7 +55,7 @@ export default function Buy({ params }: { params: Promise<{ asset: string }> }) 
 
   if (!configured()) return <Practice key={asset.symbol} symbol={asset.symbol} />;
   const listing = listingFor(buyable(rollup?.table ?? null, rollup?.board ?? null, asset.index, now), 30);
-  const tier = CONSTANTS.BUFFER_TIERS.indexOf(sampleTerms[asset.symbol].buffer);
+  const tier = CONSTANTS.BUFFER_TIERS.indexOf(buffers[asset.symbol]);
   const quoted = offer(listing, rollupError ? null : rollup?.board ?? null, tier, now);
   const price = rollup?.board?.assets[asset.index];
   const notional = parseUsd(amount);
@@ -158,18 +158,24 @@ export default function Buy({ params }: { params: Promise<{ asset: string }> }) 
 }
 
 function Practice({ symbol }: { symbol: AssetInfo["symbol"] }) {
-  const { state, act, ready } = usePractice()!;
+  const { state, act, ready, market, loading } = usePractice()!;
   const [text, setText] = useState("100");
   const [move, setMove] = useState(-20);
   const [id, setId] = useState<number | null>(null);
-  const [settled, setSettled] = useState(false);
+  const [settledPosition, setSettled] = useState<Example | null>(null);
+  const settled = !!settledPosition;
   useEffect(() => {
     const existing = Number(new URLSearchParams(location.search).get("position"));
     if (existing) setId(existing);
   }, []);
   const p = state.open.find(item => item.id === id && item.symbol === symbol);
-  const {buffer, cap} = sampleTerms[symbol];
-  const amount = p?.amount ?? parseUsd(text);
+  const tick = market[symbol];
+  const {buffer, cap: modeled} = terms(symbol, tick);
+  const locked = p ?? settledPosition;
+  const cap = locked?.cap ?? modeled;
+  const strike = locked?.strike ?? tick?.price;
+  const mark = p && valuation(p, tick);
+  const amount = locked?.amount ?? parseUsd(text);
   const valid = amount !== null && amount >= CONSTANTS.MIN_NOTIONAL;
   const full = !p && !settled && state.open.length >= CONSTANTS.MAX_POSITIONS;
   const insufficient = !p && !settled && valid && amount > state.cash;
@@ -180,13 +186,12 @@ function Practice({ symbol }: { symbol: AssetInfo["symbol"] }) {
   function submit() {
     if (!valid) return;
     if (settled) {
-      setSettled(false);
+      setSettled(null);
       setText("100");
       setMove(-20);
     } else if (p) {
       if (act({kind:"settle", id:p.id, move})) {
-        setText((p.amount / 1_000_000n).toString() + "." + (p.amount % 1_000_000n).toString().padStart(6, "0"));
-        setSettled(true);
+        setSettled(p);
         select(null);
       }
     } else if (act({kind:"buy", symbol, amount})) select(state.next);
@@ -194,22 +199,33 @@ function Practice({ symbol }: { symbol: AssetInfo["symbol"] }) {
   return <Shell>
     <div className="intro"><Link href="/">Choose a different asset</Link>
       <h1 className="asset"><Coin symbol={symbol}/>{symbol === "SOL" ? "Solana" : "Bitcoin"} buffer</h1>
-      <p>Keep gains up to {pct(cap)}. At expiry, you take any losses beyond the first {pct(buffer)}.</p>
+      <p>At expiry, you take losses beyond the first {pct(buffer)}. {cap > 0 && <>Keep gains up to {pct(cap)}.</>}</p>
     </div>
     <div className="desk">
       <section className="surface">
         <h2>Payoff at expiry</h2>
-        <Scenario symbol={symbol} buffer={buffer} cap={cap} amount={valid ? amount : 0n} move={move} change={setMove} settled={settled}/>
+        {cap > 0 ? <>
+          <Scenario symbol={symbol} strike={strike} buffer={buffer} cap={cap} amount={valid ? amount : 0n} move={move} change={setMove} settled={settled}/>
+          <p className="muted">Choose a hypothetical expiry price. The entry price and cap lock when you open a practice position.</p>
+          <Attribution onchain={false}/>
+        </> : <p role="status" className="empty">{loading ? "Fetching a market quote…" : tick ? "The modeled cap is below 2%. No offer is available." : "A fresh price and market history are required to open a position."}</p>}
         {settled && <p className="pill">Payout added to your practice cash.</p>}
       </section>
       <Card>
-        <div className="asset"><Coin symbol={symbol}/><h2>{symbol}<small>30 days</small></h2><span className="pill">{settled ? "Settled" : p ? "Open" : "Example quote"}</span></div>
+        <div className="asset"><Coin symbol={symbol}/><h2>{symbol}<small>30 days</small></h2><span className="pill">{settled ? "Settled" : p ? "Open" : "Model quote"}</span></div>
+        {tick ? <>
+          <div className="row"><strong className="num">${usd(tick.price)}</strong><span className="muted">{utc(tick.asOf)}</span></div>
+          <Sparkline points={tick.points} />
+          <p className="muted">30-day price history · {pct(tick.volBps)} annualized volatility</p>
+        </> : <p className="muted">{loading ? "Loading prices…" : "Current market price unavailable."}</p>}
+        {p && <div className="row">Estimated value<strong>{mark ? "$" + usd(mark.value) : "—"}</strong></div>}
+        <Attribution onchain={false} />
         <div className="pair terms">
           <div>Loss buffer<strong>{pct(buffer)}</strong></div>
-          <div>Gain cap<strong>+{pct(cap)}</strong></div>
+          <div>{locked ? "Locked cap" : "Model cap"}<strong>{cap ? "+" + pct(cap) : "—"}</strong></div>
         </div>
         <label>Amount in test USDC
-          <input inputMode="decimal" value={p ? (Number(p.amount) / 1e6).toString() : text} disabled={!!p || settled} aria-invalid={!valid} onChange={e => setText(e.target.value)}/>
+          <input inputMode="decimal" value={locked ? (Number(locked.amount) / 1e6).toString() : text} disabled={!!p || settled} aria-invalid={!valid} onChange={e => setText(e.target.value)}/>
         </label>
         {!p && !settled && <div className="presets" role="group" aria-label="Position size shortcuts">
           {["50","100","250","500"].map(n => <button type="button" key={n} aria-pressed={text === n} disabled={Number(n)*1e6 > Number(state.cash)} onClick={() => setText(n)}>${n}</button>)}
@@ -218,8 +234,8 @@ function Practice({ symbol }: { symbol: AssetInfo["symbol"] }) {
         {full && <p role="alert">All eight slots are in use. <Link href="/positions">Close a position</Link> before opening another.</p>}
         {insufficient && <p role="alert">Not enough cash. <Link href="/positions">Deposit practice funds</Link>.</p>}
         {id && ready && !p && <p role="alert">This position is no longer available. <Link href="/positions">Review activity</Link>.</p>}
-        {valid && <ul className="outcomes">{outcomes(amount,buffer,cap).map(o => <li key={o.label}>{o.label}<strong>${usd(o.payout)}</strong></li>)}</ul>}
-        <button className="big" disabled={!ready || !valid || full || insufficient || (!!id && !p)} onClick={submit}>
+        {valid && cap > 0 && <ul className="outcomes">{outcomes(amount,buffer,cap).map(o => <li key={o.label}>{o.label}<strong>${usd(o.payout)}</strong></li>)}</ul>}
+        <button className="big" disabled={!ready || !valid || !cap || full || insufficient || (!!id && !p)} onClick={submit}>
           {settled ? "Try another amount" : p ? "Settle at this price" : "Open sample position"}
         </button>
         <Link className="viewCash" href="/positions">{p ? "Manage position or exit early" : "View positions and cash"}</Link>

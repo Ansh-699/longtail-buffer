@@ -1,10 +1,10 @@
 "use client";
 
 import { CONSTANTS, poolNav } from "@/clients/buffer/src/index.ts";
-import { Attribution, Card, Shell } from "@/components/ui.tsx";
+import { Attribution, Card, Shell, utc } from "@/components/ui.tsx";
 import { Coin } from "@/components/coin.tsx";
 import { usePractice } from "@/components/practice-provider.tsx";
-import { balances, initial, sampleTerms } from "@/features/buffer/practice.ts";
+import { balances, initial, terms } from "@/features/buffer/practice.ts";
 import { BUFFER_CONFIG, configured } from "@/features/buffer/config.ts";
 import { DAY, freshPoolMark, pct, usd } from "@/features/buffer/model.ts";
 import { useNow, usePolled, useRollup } from "@/features/buffer/use-buffer.ts";
@@ -135,8 +135,8 @@ function Live() {
 }
 
 function PracticeStatus() {
-  const { state } = usePractice()!;
-  const { locked, escrow, available } = balances(state);
+  const { state, market, loading } = usePractice()!;
+  const { locked, escrow, available } = balances(state, market);
   const total = state.cash + state.wallet + escrow + state.pool;
   const balanced = total === initial.cash + initial.wallet + initial.pool;
   const funds = [
@@ -163,11 +163,18 @@ function PracticeStatus() {
           <div className="row">Exit requests<strong>{state.open.filter(p => p.exiting).length}</strong></div>
           <div className="row">Pool utilization<strong>{pct(Number(locked * 10000n / state.pool))} / 80%</strong></div>
         </Card>
-        <Card title="30-day examples">
-          {BUFFER_CONFIG.assets.map(({symbol}) => <div key={symbol} className="row"><strong className="asset"><Coin symbol={symbol}/>{symbol}</strong>
-            <span>{pct(sampleTerms[symbol].buffer)} buffer · {pct(sampleTerms[symbol].cap)} cap</span>
-          </div>)}
-          <p className="muted">Practice uses fixed terms. There is no live price feed or connected wallet.</p>
+        <Card title="30-day model quotes">
+          {BUFFER_CONFIG.assets.map(({symbol}) => {
+            const tick = market[symbol];
+            const {buffer, cap} = terms(symbol, tick);
+            return <div key={symbol}>
+              <div className="row"><strong className="asset"><Coin symbol={symbol}/>{symbol}</strong>
+                <strong>{tick ? "$" + usd(tick.price) : "—"}</strong></div>
+              <p className="muted">{tick ? <>{utc(tick.asOf)} · {pct(tick.volBps)} annualized volatility<br/>{pct(buffer)} buffer · {cap ? pct(cap) + " cap" : "No offer"}</> : loading ? "Fetching prices…" : "Quote unavailable"}</p>
+            </div>;
+          })}
+          <p className="muted">Spot prices older than three minutes are excluded. Each cap uses 30 days of hourly prices.</p>
+          <Attribution onchain={false} />
         </Card>
       </div>
     </div>

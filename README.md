@@ -1,6 +1,6 @@
 # Buffer
 
-[Try Buffer](https://buffer.ansht.in) with practice balances. Simulate settlement, provide liquidity and check the pool accounting in the same tab. [Watch the coin flip between SOL and BTC · 6 seconds](docs/preview.mp4?raw=1) · [Cloudflare build and verification](deploy/cloudflare/README.md)
+[Try Buffer](https://buffer.ansht.in) with live CoinGecko prices and practice balances. Simulate settlement, provide liquidity and check the pool accounting in the same tab. [Watch the coin flip between SOL and BTC · 6 seconds](docs/preview.mp4?raw=1) · [Cloudflare build and verification](deploy/cloudflare/README.md)
 
 Buy SOL or bitcoin and the first part of any fall is not yours for 30 days. The upside is capped instead of charging a fee.
 
@@ -8,9 +8,11 @@ A Buffer position is a cash-settled agreement in USDC. Losses inside the buffer 
 
 Built for the Consumer track of the CoinGecko Long Tail hackathon on one stack: a Pinocchio program, a Rust service, a MagicBlock rollup, Privy login, CoinGecko data. Shared plumbing comes from `rollup-kit` (a sibling repository, depended on by path).
 
-**12 Dec 2026 · Consumer preview.** Run `pnpm dev` with the program ID and mint unset. Choose SOL or BTC, enter a test amount and move the expiry slider to see the payout against holding the asset. The example uses the client’s settlement math with illustrative caps. The Positions page lets you deposit or withdraw practice cash, manage up to eight positions, request or cancel an exit and settle. Earn shows what each position costs the pool and lets you supply and redeem shares. Status reconciles all $12,000 of practice capital. Events stay in this tab’s session storage until you reset practice or close the tab. There is no signing in practice mode.
+**13 Dec 2026 · Consumer preview.** Run `pnpm dev` with the program ID and mint unset and a CoinGecko Pro API key supplied as the server environment variable `COINGECKO_API_KEY`. The browser requests `/api/market` every minute. Choose SOL or BTC to see its current spot price and 30-day history. Its modeled cap uses annualized volatility estimated from those hourly prices. Opening a position locks its entry price and cap. The slider sets a hypothetical price at expiry so you can compare the payout against holding the asset. Missing or stale quotes disable new positions for that asset.
 
-How it works includes a separate calculator for 7 and 30 days, three buffers, adjustable volatility and tokenized Tesla. It uses an illustrative zero-drift model with a 45 basis point budget and the service’s volatility stress band. A modeled cap below 2% produces no quote. These extra scenarios cannot be purchased.
+Positions lets you deposit and withdraw practice cash, manage up to eight positions, request or cancel an exit and simulate settlement. Early exits and pool share values use the latest spot and volatility. Earn lets you supply and redeem shares. Status reconciles all $12,000 of practice capital. A session journal with the market inputs needed to replay those actions expires 20 hours after the first action. You can clear it sooner with Reset practice. Practice mode never requests a signature.
+
+How it works includes a separate calculator for 7 and 30 days, three buffers, adjustable volatility and tokenized Tesla (Tesla xStock). It defaults to realized volatility when available. Moving the volatility slider substitutes your own assumption. The zero-drift model uses a 45 basis point budget and the service’s volatility stress band. A modeled cap below 2% produces no quote. These extra scenarios cannot be purchased.
 
 On a configured network, the Positions page opens the account on the first deposit, shows available wallet funds and pending withdrawals, and blocks paused or unaffordable transfers. For a devnet test mint only, set NEXT_PUBLIC_CLUSTER=devnet and NEXT_PUBLIC_ENABLE_FAUCET=1 with FAUCET_KEYPAIR_JSON on the server to enable the test-token button. Pool redemptions accept a percentage of the shares and show the expected payment before signing.
 
@@ -18,7 +20,7 @@ The hosted app uses practice balances. Live deposits and trading are disabled th
 
 [One-minute walkthrough](docs/buffer.mp4) · [English captions](docs/buffer.srt)
 
-The earlier video shows SOL and bitcoin practice positions with synthesized narration. The screenshots show the updated interface.
+The earlier video shows SOL and bitcoin practice positions with synthesized narration. Screenshots and videos use earlier example quotes. The hosted app calculates its own quotes from the live feed.
 
 | | |
 | --- | --- |
@@ -28,7 +30,7 @@ The earlier video shows SOL and bitcoin practice positions with synthesized narr
 | Compare terms and review risk. | Check all practice balances and locked capital. |
 | ![Positions](docs/screenshots/positions.png) | ![Pool](docs/screenshots/earn.png) |
 
-Captured with Chrome against a local production build in practice mode. Run `CAPTURE_DIR=docs/screenshots pnpm test:browser` to refresh these images.
+Captured with Chrome against a local production build in practice mode. Browser tests supply deterministic market fixtures so captures contain no provider data. Run `CAPTURE_DIR=docs/screenshots pnpm test:browser` to refresh these images.
 
 ## Setup
 
@@ -51,12 +53,12 @@ cargo test -p pricing -p bufferd                                   # 23 + 63 (5 
 
 # The client, the app and its checks
 pnpm install
-pnpm test                 # 74 app, client and route checks plus 3 script checks
+pnpm test                 # 79 app, client and route checks plus 3 script checks
 pnpm typecheck
-pnpm build                # next build: 9 routes
+pnpm build                # Next.js production build
 pnpm start -p 3917 &      # then:
 node scripts/check-attribution.mjs http://127.0.0.1:3917
-pnpm test:browser          # Chrome, no program or mint configured
+pnpm test:browser          # Chrome with fixture quotes, no program or mint configured
 bash scripts/check-bundle.sh
 bash scripts/secret-scan.sh
 
@@ -120,7 +122,9 @@ Written but not run, because it needs devnet, a key or a device:
 
 ## How CoinGecko API is used
 
-CoinGecko is the only source of market data, and the product does not work without it.
+CoinGecko is the only source of market data. The hosted practice site uses the same-origin [market endpoint](deploy/cloudflare/market.ts). It fetches USD prices with source timestamps from `/simple/price` and 30 days of hourly data from `/coins/{id}/market_chart`. The server reduces each chart to daily points and calculates the largest of a 30-day exponentially weighted estimate, a seven-day realized estimate and 80% of the last day’s realized volatility. The browser excludes spot quotes over three minutes old and histories over three hours old. No price is substituted when the feed fails. See the [Worker instructions](deploy/cloudflare/README.md) for cache limits and verification.
+
+On a configured network, the Rust service and the app use the following sources.
 
 | Data | Endpoint | Used for |
 | --- | --- | --- |
@@ -132,7 +136,7 @@ CoinGecko is the only source of market data, and the product does not work witho
 | 30 days of prices for the chart | `/coins/{id}/market_chart` through the app's proxy | the sparkline, cached 60 s |
 | Daily history since 2021 | `/coins/{id}/market_chart?days=max&interval=daily` | `bufferd backtest`, which decided what is on offer and at what edge |
 
-The terms forbid keeping API data beyond a 24 hour cache. So: responses are reduced to a few numbers in memory and dropped, nothing is written to disk, and what is posted on chain goes into one ephemeral rollup account (the board) that is overwritten every few seconds and cannot be committed to Solana. Solana holds only the product's own outcomes. Calls run inside a per-minute and monthly budget that refuses to start a polling plan the key cannot carry (`docs/cost.md`). Test fixtures keep the real shape of a response with invented values. Every page, and every card or chart that shows market data, links "Data by CoinGecko API" and "On-chain data provided by GeckoTerminal"; so does bufferd's status endpoint and the backtest's output.
+The terms forbid keeping API data beyond a 24 hour cache. The Rust service reduces responses in memory and posts values to one ephemeral rollup account (the board) that is overwritten every few seconds and cannot be committed to Solana. Solana holds only the product's own outcomes. Service calls run inside a per-minute and monthly budget that refuses to start a polling plan the key cannot carry (`docs/cost.md`). Test fixtures keep the real shape of a response with invented values. Every page links "Data by CoinGecko API" and "On-chain data provided by GeckoTerminal". Practice quotes use only the CoinGecko API.
 
 The backtest (`docs/backtest.md`) set the product's limits. An unhedged pool lost in every case, so the pool is hedged. The gap between the fair cap and the quoted cap is mostly the volatility margin, not the edge: SOL 10% has a median fair cap of 17.0% and quotes 10.5% at the default 35 bps edge, 11.8% at no edge at all. The edge is now one parameter (`QUOTE_EDGE_BPS`), the status endpoint shows the fair cap beside each quoted cap, and the recommendation is 50 bps with the margin kept.
 
@@ -168,7 +172,7 @@ services/bufferd/    src/{main,service,risk,market,quoter,keeper,hedger,chain,ba
 clients/buffer/      src/{constants,pda,accounts,instructions,errors,mark}.ts  fixtures/buffer.json  test/
 features/buffer/     config, chain, signer, use-buffer, model (+ tests, the attribution check)
 components/          app-providers (Privy), ui (the attribution)
-app/                 /, /buy/[asset], /positions, /earn, /how, /status, api/{relay,chart/[asset],faucet}
+app/                 /, /buy/[asset], /positions, /earn, /how, /status, api/{relay,chart/[asset],market,faucet}
 worker/              relay and Privy token checks (+ test), env
 scripts/             init, devnet-e2e, local-e2e, deploy (prints commands), check-attribution, check-bundle, secret-scan
 docs/                architecture, backtest, cost, runbook, screenshots/

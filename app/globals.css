@@ -67,6 +67,11 @@ main { margin:auto; width:min(90%,74rem); min-height:calc(100vh - 10rem); paddin
 button.motion { position:absolute; bottom:0; right:0; width:2.65rem; height:2.65rem; color:var(--muted); border-radius:50%; padding:0; background:#ffffffa1; border:1px solid #cde4de }
 button.motion:enabled:hover { color:var(--accent); background:white; border-color:#69bcae }
 .quotes { display:grid; align-self:start; margin-top:1.9rem; gap:.8rem; z-index:1 }
+.marketNotice { display:grid; justify-self:start; gap:.28rem }
+.marketNotice .attribution { margin:0 0 0 1.22rem }
+button.retry { padding:0; background:none; color:var(--accent); font-size:inherit; text-decoration:underline }
+button.retry:enabled:hover { color:var(--ink); background:none }
+.quote .asset small { white-space:nowrap; font-variant-numeric:tabular-nums }
 .quotes .notice { margin-top:.5rem; font-size:.76rem }
 .quote {
   display:grid; grid-template-columns:1.38fr .94fr .86fr auto;

@@ -12,8 +12,24 @@ try {
     const page = await browser.newPage({ baseURL, viewport: { width, height: 900 } });
     page.setDefaultTimeout(10000);
     const errors = [];
+    // Exercise deterministic market changes without provider credentials in CI.
+    let mode = "fresh";
+    const market = () => {
+      const now = Date.now();
+      const quote = (usd, volBps) => ({
+        price: usd * 1e6, volBps, asOf: Math.floor(now / 1000) - (mode === "stale" ? 181 : 0),
+        through: now, points: [[now - 86400000, usd - 1], [now, usd]],
+      });
+      return { SOL: quote(mode === "rising" ? 170 : 150, 8000), BTC: quote(90000, 4500), TSLA: quote(400, 6000) };
+    };
     await page.route("**/*", route => {
-      if (new URL(route.request().url()).origin === new URL(baseURL).origin) return route.continue();
+      const url = new URL(route.request().url());
+      if (url.origin === new URL(baseURL).origin) {
+        if (url.pathname === "/api/market") return route.fulfill({
+          status: mode === "missing" ? 503 : 200, json: {market: mode === "missing" ? {} : market()},
+        });
+        return route.continue();
+      }
       errors.push("External request in practice");
       return route.abort();
     });
@@ -30,6 +46,7 @@ try {
       const canvas = document.querySelector(".sculpture canvas");
       return canvas?.getContext("2d")?.getImageData(canvas.width / 2, canvas.height / 4, 1, 1).data[3] > 0;
     });
+    await page.locator(".quote").filter({hasText: "$150.00"}).waitFor();
     await page.evaluate(() => document.fonts.ready);
     await shot("home");
     const frame = () => page.locator(".sculpture canvas").evaluate(canvas => canvas.toDataURL());
@@ -64,7 +81,7 @@ try {
     await page.getByRole("button", { name: "-5%", exact: true }).click();
     await page.getByText("With Buffer, you get $5.00 more than holding BTC.").waitFor();
     await page.emulateMedia({ reducedMotion: "no-preference" });
-    for (const [asset, downside, upside] of [["SOL", "90.00", "111.20"], ["BTC", "85.00", "105.30"]]) {
+    for (const [asset, downside] of [["SOL", "90.00"], ["BTC", "85.00"]]) {
       await page.getByRole("link", { name: "Try " + asset + " with a buffer" }).click();
       const open = page.getByRole("button", { name: "Open sample position" });
       await open.waitFor();
@@ -77,6 +94,9 @@ try {
       await amount.fill("100");
       await open.click();
       assert.ok((await page.getByRole("status").filter({ hasText: "Estimated payout" }).innerText()).includes("$" + downside));
+      const cap = parseFloat(await page.locator(".terms strong").last().innerText());
+      assert.ok(cap >= 2);
+      const upside = (100 + cap).toFixed(2);
       await page.getByRole("slider").press("End");
       await page.getByRole("button", { name: "Settle at this price" }).click();
       assert.ok((await page.getByRole("status").filter({ hasText: "Settled" }).innerText()).includes("$" + upside));
@@ -91,7 +111,16 @@ try {
     await click("Open sample position");
     await navigate("Positions");
     await click("Request early exit");
+    const estimate = await page.getByText(/Estimated exit/).innerText();
+    mode = "stale";
     await page.reload();
+    await page.getByText(/Waiting for current prices/).waitFor();
+    assert.ok(await page.getByRole("button", {name:"Fill exit"}).isDisabled());
+    mode = "rising";
+    await click("Retry");
+    await page.getByText("Entry $150.00", {exact: false}).waitFor();
+    await page.getByText("$170.00", {exact:true}).waitFor();
+    assert.notEqual(await page.getByText(/Estimated exit/).innerText(),estimate);
     await page.getByRole("button", {name:"Cancel exit"}).waitFor();
     await shot("positions");
     await click("Cancel exit");
@@ -122,6 +151,7 @@ try {
     await page.getByRole("combobox", {name:"Buffer",exact:true}).selectOption("500");
     await down.getByText("$97.00").waitFor();
     await page.getByLabel("Example underlying").selectOption("TSLA");
+    await page.getByText(/Tesla xStock/).waitFor();
     await page.getByRole("slider",{name:/Annual volatility/}).press("Home");
     await page.getByText(/modeled cap is below/).waitFor();
     assert.equal(await table.count(),0);
@@ -135,6 +165,16 @@ try {
     await page.reload();
     await page.getByText("Practice · $1,000.00").waitFor();
     assert.equal(await page.getByText("Exited SOL").count(),0);
+    mode = "missing";
+    await page.goto("/buy/SOL");
+    await page.getByText(/price unavailable or stale/).waitFor();
+    const open = page.getByRole("button", {name:"Open sample position"});
+    assert.ok(await open.isDisabled());
+    assert.equal(await page.getByRole("slider").count(),0);
+    mode = "fresh";
+    await click("Retry");
+    await page.getByRole("slider").waitFor();
+    assert.ok(await open.isEnabled());
     assert.deepEqual(errors, []);
     await page.close();
     console.log("PASS practice on SOL and BTC at " + width + "px");

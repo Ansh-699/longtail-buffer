@@ -1,29 +1,37 @@
-# Buffer Cloudflare practice site
+# Buffer on Cloudflare
 
-https://buffer.ansht.in
+[buffer.ansht.in](https://buffer.ansht.in) serves seven prebuilt Next.js pages with navigation payloads. Practice balances, positions and pool shares stay in the browser tab. Prices and price history come from CoinGecko. The hosted build simulates settlement and has no wallet signing or blockchain access.
 
-All seven practice pages serve their prebuilt HTML and Next.js navigation payloads. Practice balances, positions and pool shares stay in session storage. Reloading a tab preserves them. This build has no wallet signing, live data, settlement, API keys or blockchain access. The Worker accepts only GET and HEAD.
+## Market data
 
-## Rebuild and verify locally
+The Worker accepts GET and HEAD only. Its `/api/market` route reads a server-side `COINGECKO_API_KEY` secret for the Pro API and uses a fixed set of assets and endpoints. Browser headers and query parameters never reach CoinGecko.
 
-Install the pinned rollup-kit and app dependencies as described in the repository README. From this directory, run the commands below with Node 24 and Python 3 available. The preparation script runs a production build with public wallet and chain settings cleared, runs the bundle checks and starts a temporary loopback server. It validates every practice page and navigation response before replacing the generated `public/` directory. The browser loads Manrope from the same Worker. Its SIL Open Font License is served at `/OFL.txt`.
+- One `/simple/price` request retrieves SOL, BTC and Tesla xStock prices with source timestamps. The Worker caches the normalized prices for 75 seconds.
+- Three `/coins/{id}/market_chart` requests return 30 days of hourly prices. The Worker keeps the annualized volatility estimate, last timestamp and one chart point per day for 30 minutes. It discards raw hourly prices.
+- Concurrent requests in the same isolate share reads. Failures are cached for 20 seconds. Cache entries are local to an edge location, so traffic from additional locations can increase API usage. A continuously active location with warm caches uses approximately 1,296 successful provider requests per day. Monitor provider usage across all sites.
+- A missing key or no usable quotes returns HTTP 503 with an empty market. Partial failures omit affected assets. The browser polls once per minute, checks timestamps and disables affected trades until the feed recovers. HTTP responses to the browser use `Cache-Control: no-store`.
+- The session journal stores the spot, source timestamp and volatility needed to replay a practice action. It expires 20 hours after the first action. The page checks expiry on load, periodically, when the tab becomes visible and before each action. Charts are excluded from the journal.
+
+## Build and verify locally
+
+Install the pinned rollup-kit and app dependencies as described in the repository README. Run the following commands from this directory with Node 24, Python 3 and Wrangler available. Use an external, private dotenv file with just `COINGECKO_API_KEY` for the Worker. The build itself needs no key.
 
 ```sh
 python3 prepare.py
-WRANGLER_SEND_METRICS=false wrangler dev --local --config wrangler.json --ip 127.0.0.1 --port 8922
+WRANGLER_SEND_METRICS=false wrangler dev --local --config wrangler.json --ip 127.0.0.1 --port 8922 --env-file "$HOME/.config/longtail/market.env"
 ```
 
-In a second terminal run `node verify.mjs` from the same directory. This uses the project’s Playwright installation and Google Chrome. It checks the practice flow at mobile width, direct links, same-origin requests and rejected writes.
+Preparation clears public wallet and chain settings, runs the bundle checks and starts a temporary loopback server. It validates every practice page and navigation response before replacing the generated `public/` directory. The browser loads Manrope from the same Worker. Its SIL Open Font License is served at `/OFL.txt`.
 
-Use `wrangler.json` for the custom domain. The only deployed files are the bundled `worker.mjs` and `public/` assets. Keep the `ASSETS` binding, `run_worker_first` and disabled HTML rewriting so the Worker handles navigation.
+In a second terminal run `node verify.mjs` from this directory. Playwright and Chrome check live same-origin quotes against the displayed SOL and BTC prices, modeled payouts, direct links, browser isolation and rejected writes. At least one asset must have an offer. Use `pnpm test:browser` from the repository root against a practice build running on port 3917 to exercise deterministic market changes and outages without provider credentials.
 
+## Publish
 
-## Publish the preview
-
-Run these commands from `deploy/cloudflare` after building and verifying the local site. Wrangler uses the authenticated Cloudflare account and provisions the custom domain with TLS. This Worker requires no secrets.
+Keep `market.ts` beside the `worker.mjs` entry so Wrangler bundles the data route. Keep the `ASSETS` binding, `run_worker_first` and disabled HTML rewriting. Supply the secret via the interactive prompt on initial setup or rotation. Never put its value in Wrangler configuration, public variables or generated assets.
 
 ```sh
 wrangler deploy --config wrangler.json --dry-run
+wrangler secret put COINGECKO_API_KEY --config wrangler.json
 wrangler deploy --config wrangler.json
 node verify.mjs https://buffer.ansht.in
 ```
