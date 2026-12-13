@@ -72,20 +72,23 @@ export interface Rollup {
   pool: buffer.Pool | null;
   user: buffer.User | null;
   ticket: buffer.Ticket | null;
-  /** Clock::unix_timestamp from the same bank as the owner’s redemption request. */
+  /** Clock::unix_timestamp from the same bank as this account snapshot. */
   chainTime: number | null;
+  /** Monotonic time when this batch arrived, for aging quotes between reads. */
+  observedAt: number;
 }
 
 export async function fetchRollup(owner: string | null): Promise<Rollup> {
   const p = await program();
   // The checkpoint account names the board (`["board", nonce]`); read the
   // one named last time beside it, and follow it when it moved.
-  const keys: string[] = [p.pdas.checkpoint, p.board ?? p.pdas.checkpoint, p.pdas.series, p.pdas.pool];
+  const keys: string[] = [p.pdas.checkpoint, p.board ?? p.pdas.checkpoint, p.pdas.series, p.pdas.pool, "SysvarC1ock11111111111111111111111111111111"];
   if (owner) {
     const user = await p.user(address(owner));
-    keys.push(user.user, user.ticket, "SysvarC1ock11111111111111111111111111111111");
+    keys.push(user.user, user.ticket);
   }
-  const [checkpoint, named, table, pool, user, ticket, clock] = await fetchAccounts(er, keys);
+  const [checkpoint, named, table, pool, clock, user, ticket] = await fetchAccounts(er, keys);
+  const observedAt = performance.now();
   let board = named;
   const nonce = tryDecode(checkpoint, buffer.decodeCheckpoint)?.boardNonce;
   if (!nonce?.some((byte) => byte !== 0)) {
@@ -99,6 +102,7 @@ export async function fetchRollup(owner: string | null): Promise<Rollup> {
     pool: tryDecode(pool, buffer.decodePool),
     user: tryDecode(user, buffer.decodeUser),
     ticket: tryDecode(ticket, buffer.decodeTicket),
+    observedAt,
     chainTime: tryDecode(clock, bytes => Number(view(bytes, 40).i64(32))),
   };
 }

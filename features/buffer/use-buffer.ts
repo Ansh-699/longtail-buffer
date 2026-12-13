@@ -50,14 +50,16 @@ export const useRollup = (owner: string | null) => usePolled<Rollup>(() => fetch
 /** Wallet balance, deposits and the config, from Solana every four seconds. */
 export const useBase = (owner: string | null) => usePolled<Base>(() => fetchBase(owner), 4000, owner ?? "", configured());
 
-/** A clock in unix seconds that ticks once a second. */
-export function useNow(): number {
-  const [now, setNow] = useState(() => Math.floor(Date.now() / 1000));
+/** Age prices even during a stalled read, without relying on the device clock for network time. */
+export function useNow(rollup?: Rollup | null): number {
+  const [now, setNow] = useState(() => ({ device: Date.now(), elapsed: performance.now() }));
   useEffect(() => {
-    const timer = setInterval(() => setNow(Math.floor(Date.now() / 1000)), 1000);
+    const timer = setInterval(() => setNow({ device: Date.now(), elapsed: performance.now() }), 1000);
     return () => clearInterval(timer);
   }, []);
-  return now;
+  if (rollup && rollup.chainTime !== null)
+    return rollup.chainTime + Math.floor(Math.max(0, now.elapsed - rollup.observedAt) / 1000);
+  return Math.floor(now.device / 1000);
 }
 
 export interface Activity {
@@ -71,7 +73,11 @@ export interface Activity {
 }
 
 /** Runs transactions one at a time and keeps what happened to each. */
-export function useActions(wallet: SigningWallet, getToken: () => Promise<string | null>, afterwards: () => void) {
+export function useActions(wallet: SigningWallet, getToken: () => Promise<string | null>, base: Base | null, afterwards: () => void) {
+  // Confirmation can precede the RPC snapshot containing the new total.
+  const [expected, setExpected] = useState<{ owner: string; total: bigint } | null>(null);
+  const syncingDeposit = expected !== null && expected.owner === wallet.address &&
+    (base?.receipt?.depositedTotal ?? 0n) < expected.total;
   const [log, setLog] = useState<Activity[]>([]);
   const [busy, setBusy] = useState(false);
   const next = useRef(0);
@@ -110,15 +116,20 @@ export function useActions(wallet: SigningWallet, getToken: () => Promise<string
   return {
     log,
     busy,
+    syncingDeposit,
     /** One signature: opens the account if needed and deposits, both paid by the relayer. */
-    deposit: (amount: bigint, hasAccount: boolean) =>
-      run(hasAccount ? "Deposit" : "Open account and deposit", "Solana", async () =>
-        sendRelayed(wallet, await getToken(), async (payer) => {
+    deposit: (amount: bigint) =>
+      run(base?.receipt ? "Deposit" : "Open account and deposit", "Solana", async () => {
+        const signer = owner();
+        if (!base || syncingDeposit) throw new Error("Waiting for the latest deposit receipt.");
+        const result = await sendRelayed(wallet, await getToken(), async (payer) => {
           const p = await program();
-          const deposit = await p.deposit({ owner: owner(), amount });
-          return hasAccount ? [deposit] : [await p.openAccount({ payer, owner: owner() }), deposit];
-        }),
-      ),
+          const deposit = await p.deposit({ owner: signer, amount });
+          return base.receipt ? [deposit] : [await p.openAccount({ payer, owner: signer }), deposit];
+        });
+        setExpected({ owner: signer, total: (base.receipt?.depositedTotal ?? 0n) + amount });
+        return result;
+      }),
     buy: (slot: number, tier: number, notional: bigint, minCapBps: number) => rollup("Buy", (p) => p.buy({ owner: owner(), slot, tier, notional, minCapBps })),
     requestExit: (index: number, minOut: bigint) => rollup("Request exit", (p) => p.requestExit({ owner: owner(), index, minOut })),
     cancelExit: (index: number) => rollup("Cancel exit", (p) => p.cancelExit({ owner: owner(), index })),

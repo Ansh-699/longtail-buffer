@@ -31,7 +31,17 @@ const me = admin.address;
 const settings = { protocolFeeBps: 10, exitSpreadBps: 50, utilMaxBps: 8000, withdrawFee: 0, redeemDelayS: 3 };
 const deposit = 300n * USDC, seed = 2_000n * USDC;
 const expiry = Math.floor(Date.now() / 86_400_000 + 30) * 86400 + 16 * 3600;
-const stamp = () => Math.floor(Date.now() / 1000) - 1;
+let offset = 0;
+const stamp = () => Math.floor(Date.now() / 1000) - 1 + offset;
+async function advance(seconds) {
+  assert.equal(mode, "settle");
+  const data = await (await fetch(url, {
+    method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "surfnet_timeTravel", params: [{ absoluteTimestamp: seconds * 1000 }] }),
+  })).json();
+  assert(data.result, JSON.stringify(data.error));
+  offset = seconds - Math.floor(Date.now() / 1000);
+}
 const price = (publishTime, amount = 150n) => p.postPrice({ reporter: reporter.address, asset: 0, price: amount * USDC, confidence: 0, publishTime, volBps: 8000, fwdBps: 0 });
 await step("Fund fresh signers", [user, lp, relay, reporter].map(key => transferInstruction(me, key.address, 1_000_000_000n)));
 const lamports = await rpc.getMinimumBalanceForRentExemption(BigInt(MINT_SIZE)).send();
@@ -85,11 +95,9 @@ try {
   await page.route("**/api/chart/**", route => route.fulfill({ status: 503 }));
   await page.addInitScript(owner => {
     window.bufferTestOwner = owner;
-    if (location.pathname === "/earn") {
-      // A fast device clock must not enable redemption before the validator.
-      const now = Date.now;
-      Date.now = () => now() + 600_000;
-    }
+    // A fast clock must neither expire fresh quotes nor unlock early redemption.
+    const now = Date.now;
+    Date.now = () => now() + 600_000;
   }, owner);
   await page.exposeFunction("bufferTestSession", () => session(stamp() + 300));
   let approvals = 0;
@@ -125,10 +133,7 @@ try {
   await transfer.fill("250");
   await act("Open account and deposit");
   await button("Deposit USDC").waitFor();
-  await transfer.fill("50");
-  await act("Deposit USDC");
-  assert.equal(await balance(ata), 0n);
-  assert.equal((await read(mine.receipt, decodeReceipt)).depositedTotal, deposit);
+  assert.equal(await balance(ata), 50n * USDC);
 
   await page.goto("/earn");
   const add = page.getByLabel(/Add from your cash/);
@@ -136,14 +141,55 @@ try {
   await add.fill("1");
   await page.getByText("This deposit would receive no shares.").waitFor();
   assert(await button("Add to the pool").isDisabled());
-  await add.fill("100");
   await step("Seed pool", [await p.lpDeposit({ owner: lp.address, amount: seed })], lp);
   await page.getByText(/The first deposit leaves/).waitFor({ state: "detached" });
+  // Only an actionable quote may offer a top-up. Hold the next balance
+  // refresh while the signed transaction confirms on the real ledger.
+  await page.goto("/buy/sol");
+  await page.getByLabel("Amount in USDC").fill("300");
+  const topUp = /^Deposit \$50\.00 from your wallet/;
+  await page.getByText(/Waiting for a fresh price/).first().waitFor();
+  assert.equal(await button(topUp).count(), 0);
+  await quote();
+  await button(topUp).waitFor();
+  const hold = Promise.withResolvers();
+  const delayed = async route => {
+    const body = route.request().postDataJSON();
+    if (body?.method === "getMultipleAccounts" && body.params[0].includes(mine.receipt))
+      await hold.promise;
+    await route.continue();
+  };
+  await page.route(url + "/", delayed);
+  try {
+    await act(topUp);
+    await page.getByText(/Deposit confirmed/).waitFor();
+    assert.equal(await button(topUp).count(), 0);
+    assert(await button("Buy SOL").isDisabled());
+    assert.equal(await balance(ata), 0n);
+    assert.equal((await read(mine.receipt, decodeReceipt)).depositedTotal, deposit);
+  } finally {
+    hold.resolve();
+    await page.unroute(url + "/", delayed);
+  }
+  await page.getByText(/Deposit confirmed/).waitFor({ state: "detached" });
+  await page.locator("button.big:enabled").waitFor();
+  console.log("PASS delayed balance refresh and one-time top-up");
+  await page.goto("/earn");
+  await add.fill("100");
   await act("Add to the pool");
   assert.equal((await position()).lpShares, 100n * USDC);
   await act(/^Request redemption/);
   assert.equal((await position()).lpRedeemShares, 100n * USDC);
   await page.getByText(/You can redeem in/).waitFor();
+  if (mode === "settle") {
+    await advance(Number((await position()).lpRedeemAt) + settings.redeemDelayS + C.REDEEM_WINDOW + 1);
+    await page.getByText(/Your last request lapsed/).waitFor();
+    assert.equal(await button(/^Redeem /).count(), 0);
+    await assert.rejects(step("Reject expired request", [await p.lpRedeem({ owner })], user), { code: 0x7020 });
+    await act(/^Request redemption/);
+    await page.getByText(/You can redeem in/).waitFor();
+    console.log("PASS expired redemption refused and replaced");
+  }
   await act(/^Redeem \$/);
   assert.equal((await position()).lpShares, 0n);
   assert.equal((await position()).cash, deposit);
@@ -190,19 +236,17 @@ try {
     ], reporter);
     await act("Buy BTC");
     assert.equal((await position()).positions[1].bufferBps, 500);
-    async function advance(seconds) {
-      const data = await (await fetch(url, {
-        method: "POST", headers: { "content-type": "application/json" },
-        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "surfnet_timeTravel", params: [{ absoluteTimestamp: seconds * 1000 }] }),
-      })).json();
-      assert(data.result, JSON.stringify(data.error));
-    }
+    await page.goto("/positions");
+    await advance(expiry - C.FIXING_WINDOW);
+    await page.getByText(/settlement price is being sampled/).first().waitFor();
+    assert.equal(await button(/^Exit now/).count(), 0);
     for (let i = 0; i < C.MIN_SAMPLES; i++) {
       const t = expiry - C.FIXING_WINDOW + (C.SAMPLE_SPACING + 2) * i + 1;
       await advance(t);
       await step("Fixing", [price(t, 151n), p.sample({ slot: 0 })], reporter, [], () => {});
     }
     await advance(expiry + 1);
+    await page.getByText(/Expired. Settling/).first().waitFor();
     await step("Finalize and settle", [p.finalize({ slot: 0 }), await p.settlePosition({ owner, index: 0 })]);
     const fixing = (await read(p.board, decodeBoard)).quotes[0];
     assert.equal(fixing.fixN, C.MIN_SAMPLES);

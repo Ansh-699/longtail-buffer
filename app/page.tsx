@@ -20,7 +20,7 @@ export default function Home() {
   const practice = usePractice();
   const {data:rollup, error} = useRollup(account.address);
   const base = useBase(account.address).data;
-  const now = useNow();
+  const now = useNow(rollup);
   const [move, setMove] = useState(-20);
   const [symbol, setSymbol] = useState<PracticeAsset["symbol"]>("SOL");
   const assets = practice ? practiceAssets : BUFFER_CONFIG.assets;

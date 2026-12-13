@@ -27,8 +27,8 @@ function Live() {
   const account = useAccount();
   const { data: rollup, error: rollupError, refresh: refreshRollup } = useRollup(account.address);
   const { data: base, error: baseError, refresh: refreshBase } = useBase(account.address);
-  const now = useNow();
-  const actions = useActions(account.signer, account.getToken, () => {
+  const now = useNow(rollup);
+  const actions = useActions(account.signer, account.getToken, base, () => {
     refreshRollup();
     refreshBase();
   });
@@ -142,18 +142,19 @@ function Live() {
               {pending > 0n && ` $${usd(pending)} is still pending. The keeper can retry payment once the account can receive USDC.`}
             </p>
           ) : pending > 0n && <p className="muted">${usd(pending)} is on its way to your wallet. Gains are paid after the next checkpoint, at most an hour.</p>}
+          {actions.syncingDeposit && <p role="status">Deposit confirmed. Waiting for the updated balance.</p>}
           {paused && <p role="alert">{deposit ? "Deposits" : "Withdrawals"} are paused.</p>}
           <label>
             {deposit ? "Deposit from wallet" : "Withdraw to wallet"} in USDC{!deposit && fee > 0n ? ` (fee $${usd(fee)})` : ""}
             <input inputMode="decimal" value={transfer} onChange={event => setTransfer(event.target.value)} placeholder="0.00" />
           </label>
           {transfer && !valid && current && !paused && <p role="alert">Enter a positive amount within your balance, including any fee.</p>}
-          <button disabled={!valid || actions.busy || grant.pending} onClick={async () => {
-            if (amount && await (deposit ? actions.deposit(amount, !!base?.receipt) : actions.withdraw(amount))) setTransfer("");
+          <button disabled={!valid || actions.busy || actions.syncingDeposit || grant.pending} onClick={async () => {
+            if (amount && await (deposit ? actions.deposit(amount) : actions.withdraw(amount))) setTransfer("");
           }}>{deposit ? base?.receipt ? "Deposit USDC" : "Open account and deposit" : "Withdraw USDC"}</button>
           {process.env.NEXT_PUBLIC_CLUSTER === "devnet" && process.env.NEXT_PUBLIC_ENABLE_FAUCET === "1" && deposit && (
             <>
-              <button className="quiet" disabled={!account.address || !base || !!baseError || base.usdc >= 1_000_000_000n || grant.pending || actions.busy}
+              <button className="quiet" disabled={!account.address || !base || !!baseError || base.usdc >= 1_000_000_000n || grant.pending || actions.busy || actions.syncingDeposit}
                 onClick={faucet}>{grant.pending ? "Requesting…" : "Get 1,000 test USDC"}</button>
               {grant.error && <span role="alert">{grant.error}</span>}
               {grant.signature && <a href={explorerTx(grant.signature, false)} target="_blank" rel="noreferrer">View faucet transaction</a>}

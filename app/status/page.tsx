@@ -18,7 +18,7 @@ export default function Status() {
 
 function Live() {
   const { data: rollup, error } = useRollup(null);
-  const now = useNow();
+  const now = useNow(rollup);
   const service = usePolled<Record<string, unknown> | null>(
     async () => {
       const response = await fetch(BUFFER_CONFIG.statusUrl, { cache: "no-store", signal: AbortSignal.timeout(8000) });

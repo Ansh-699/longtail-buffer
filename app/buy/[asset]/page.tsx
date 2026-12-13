@@ -21,8 +21,8 @@ export default function Buy({ params }: { params: Promise<{ asset: string }> }) 
   const account = useAccount();
   const { data: rollup, error: rollupError, refresh: refreshRollup } = useRollup(account.address);
   const { data: base, error: baseError, refresh: refreshBase } = useBase(account.address);
-  const now = useNow();
-  const actions = useActions(account.signer, account.getToken, () => {
+  const now = useNow(rollup);
+  const actions = useActions(account.signer, account.getToken, base, () => {
     refreshRollup();
     refreshBase();
   });
@@ -69,8 +69,11 @@ export default function Buy({ params }: { params: Promise<{ asset: string }> }) 
   const bufferBps = CONSTANTS.BUFFER_TIERS[tier];
 
   let blocked: string | null = null;
+  let short = 0n;
   if (!account.authenticated) blocked = "Sign in to buy.";
   else if (baseError || rollupError || !base?.config || !rollup?.pool || !account.address) blocked = "Waiting for current network balances and limits.";
+  else if (actions.syncingDeposit) blocked = "Deposit confirmed. Waiting for the updated balance.";
+  else if (hasAccount && cash === null) blocked = "Waiting for your rollup account.";
   else if (base.config.pause & CONSTANTS.PAUSE_TRADING) blocked = "Buying is paused.";
   else if (!quoted.ok) blocked = quoted.reason;
   else if (notional === null) blocked = "Enter an amount in dollars.";
@@ -78,9 +81,14 @@ export default function Buy({ params }: { params: Promise<{ asset: string }> }) 
   else if (rollup.user?.positions.every(p => p.state !== CONSTANTS.POSITION_EMPTY)) blocked = "All eight position slots are in use.";
   else if (listing) {
     blocked = capacity(notional, quoted.capBps, listing.series, rollup.pool, base.config);
-    if (!blocked && (cash === null || cash < notional)) blocked = `You have $${usd(cash ?? 0n)} to spend. Deposit USDC first.`;
+    if (!blocked && (cash === null || cash < notional)) {
+      if (base.config.pause & CONSTANTS.PAUSE_DEPOSITS) blocked = "Deposits are paused.";
+      else {
+        blocked = `You have $${usd(cash ?? 0n)} to spend. Deposit USDC first.`;
+        short = depositNeeded(notional, cash, hasAccount);
+      }
+    }
   }
-  const short = base?.config && !(base.config.pause & CONSTANTS.PAUSE_DEPOSITS) && account.address && !baseError && !rollupError ? depositNeeded(notional, cash, hasAccount) : 0n;
 
   return (
     <Shell cash={cash}>
@@ -145,7 +153,7 @@ export default function Buy({ params }: { params: Promise<{ asset: string }> }) 
         </button>
         {blocked && <p className="muted">{blocked}</p>}
         {account.authenticated && short > 0n && wallet >= short && (
-          <button className="quiet" disabled={actions.busy} onClick={() => void actions.deposit(short, hasAccount)}>
+          <button className="quiet" disabled={actions.busy} onClick={() => void actions.deposit(short)}>
             Deposit ${usd(short)} from your wallet (one signature, no network fee)
           </button>
         )}

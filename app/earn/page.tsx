@@ -25,8 +25,8 @@ function Live() {
   const account = useAccount();
   const { data: rollup, error: rollupError, refresh: refreshRollup } = useRollup(account.address);
   const { data: base, error: baseError, refresh: refreshBase } = useBase(account.address);
-  const now = useNow();
-  const actions = useActions(account.signer, account.getToken, () => {
+  const now = useNow(rollup);
+  const actions = useActions(account.signer, account.getToken, base, () => {
     refreshRollup();
     refreshBase();
   });
