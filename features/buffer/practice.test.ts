@@ -1,6 +1,7 @@
 import { expect, it } from "vitest";
 import { USDC, lockAtoms, mark, payoffAtoms } from "@/clients/buffer/src/index.ts";
 import { apply, balances, current, valuation, initial, modelCap, restore, type Event } from "./practice.ts";
+import { assetBySymbol } from "./config.ts";
 import { capacity } from "./model.ts";
 
 const now = 1_800_000_000;
@@ -110,4 +111,21 @@ it("accepts only fresh, valid market inputs and never invents a missing offer", 
   for (const tape of [undefined, {}, {SOL: {...market.SOL,volBps:1000}}]) {
     expect(() => apply(initial,{...buy,market:tape})).toThrow(/current market quote/);
   }
+});
+
+it("opens Tesla xStock only with its own market quote and keeps it outside the configured list", () => {
+  expect(assetBySymbol("TSLA")).toBeUndefined();
+  const stock = {price: 400_000_000, volBps: 6000, asOf: now};
+  const order = {...buy, amount:100n * USDC, symbol:"TSLA"} as const;
+  expect(() => apply(initial, order)).toThrow(/market quote/);
+  const opened = apply(initial,{ ...order,market:{ TSLA: stock } });
+  const p = opened.open[0];
+  expect(p.strike).toBe(stock.price);
+  expect(p.cap).toBe(modelCap(.6,30,1000));
+  const mixed = apply(opened, buy);
+  expect(balances(mixed,market).nav).toBeNull();
+  expect(balances(mixed,{ ...market,TSLA: stock }).nav).not.toBeNull();
+  const closed = apply(opened,{kind:"settle",id:p.id,move:-20});
+  expect(closed.cash).toBe(initial.cash - 10n * USDC);
+  expect(closed.pool).toBe(initial.pool + 10n * USDC);
 });

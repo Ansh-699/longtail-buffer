@@ -20,7 +20,7 @@ try {
         price: usd * 1e6, volBps, asOf: Math.floor(now / 1000) - (mode === "stale" ? 181 : 0),
         through: now, points: [[now - 86400000, usd - 1], [now, usd]],
       });
-      return { SOL: quote(mode === "rising" ? 170 : 150, 8000), BTC: quote(90000, 4500), TSLA: quote(400, 6000) };
+      return { SOL: quote(mode === "rising" ? 170 : 150, 8000), BTC: quote(90000, 4500), TSLA: mode === "stockMissing" ? undefined : quote(400, 6000) };
     };
     await page.route("**/*", route => {
       const url = new URL(route.request().url());
@@ -80,12 +80,21 @@ try {
     assert.equal(await frame() !== still, true, "asset changes still update a paused model");
     await page.getByRole("button", { name: "-5%", exact: true }).click();
     await page.getByText("With Buffer, you get $5.00 more than holding BTC.").waitFor();
+    const btcFrame = await frame();
+    await page.getByRole("button", { name: "TSLA", exact: true }).click();
+    await waitFrames();
+    assert.equal(await frame() !== btcFrame, true, "Tesla xStock has its own animated face");
+    await page.getByText("With Buffer, you get $5.00 more than holding TSLA.").waitFor();
     await page.emulateMedia({ reducedMotion: "no-preference" });
-    for (const [asset, downside] of [["SOL", "90.00"], ["BTC", "85.00"]]) {
+    for (const [asset, downside] of [["SOL", "90.00"], ["BTC", "85.00"], ["TSLA", "90.00"]]) {
       await page.getByRole("link", { name: "Try " + asset + " with a buffer" }).click();
       const open = page.getByRole("button", { name: "Open sample position" });
       await open.waitFor();
       if (asset === "SOL") await shot("buy-sol");
+      if (asset === "TSLA") {
+        await page.getByText(/The price tracks the Tesla xStock token/).waitFor();
+        await shot("buy-tsla");
+      }
       const amount = page.getByLabel("Amount in test USDC");
       for (const invalid of ["10,00", "19.99", "1.2345678"]) {
         await amount.fill(invalid);
@@ -151,7 +160,7 @@ try {
     await page.getByRole("combobox", {name:"Buffer",exact:true}).selectOption("500");
     await down.getByText("$97.00").waitFor();
     await page.getByLabel("Example underlying").selectOption("TSLA");
-    await page.getByText(/Tesla xStock/).waitFor();
+    await page.getByText(/^Tesla xStock ·/).waitFor();
     await page.getByRole("slider",{name:/Annual volatility/}).press("Home");
     await page.getByText(/modeled cap is below/).waitFor();
     assert.equal(await table.count(),0);
@@ -165,6 +174,24 @@ try {
     await page.reload();
     await page.getByText("Practice · $1,000.00").waitFor();
     assert.equal(await page.getByText("Exited SOL").count(),0);
+    mode = "stockMissing";
+    await page.goto("/");
+    await page.getByText(/TSLA price unavailable or stale/).waitFor();
+    await page.locator(".quote").filter({hasText: "$150.00"}).waitFor();
+    await page.getByRole("link", { name:"Try TSLA with a buffer" }).click();
+    assert.ok(await page.getByRole("button", {name:"Open sample position"}).isDisabled());
+    mode = "fresh";
+    await click("Retry");
+    await click("Open sample position");
+    await navigate("Positions");
+    await page.getByText("Tesla xStock now").waitFor();
+    await page.reload();
+    await page.getByText(/Entry \$400.00/).waitFor();
+    await click("Request early exit");
+    await click("Fill exit");
+    await page.getByText("Exited TSLA", {exact:true}).waitFor();
+    await navigate("Status");
+    await page.getByText("Balanced",{exact:true}).waitFor();
     mode = "missing";
     await page.goto("/buy/SOL");
     await page.getByText(/price unavailable or stale/).waitFor();
@@ -177,7 +204,7 @@ try {
     assert.ok(await open.isEnabled());
     assert.deepEqual(errors, []);
     await page.close();
-    console.log("PASS practice on SOL and BTC at " + width + "px");
+    console.log("PASS practice on SOL, BTC and Tesla xStock at " + width + "px");
   }
 } finally {
   await browser.close();

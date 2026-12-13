@@ -7,6 +7,7 @@ import { usePractice } from "./practice-provider.tsx";
 import { cashDue } from "@/clients/buffer/src/index.ts";
 import { useAccount } from "@/components/app-providers.tsx";
 import { configured, explorerTx } from "@/features/buffer/config.ts";
+import { practiceAssets } from "@/features/buffer/practice.ts";
 import { usd } from "@/features/buffer/model.ts";
 import type { Base, Rollup } from "@/features/buffer/chain.ts";
 import type { Activity } from "@/features/buffer/use-buffer.ts";
@@ -93,13 +94,14 @@ export function Shell({ children, cash }: { children: React.ReactNode; cash?: bi
 
 export function PracticeNotice() {
   const { market, loading, refresh } = usePractice()!;
-  const stamp = Math.min(market.SOL?.asOf ?? Infinity, market.BTC?.asOf ?? Infinity);
+  const stamp = Math.min(...practiceAssets.map(({symbol}) => market[symbol]?.asOf ?? Infinity));
+  const missing = practiceAssets.filter(({symbol}) => !market[symbol]).map(({symbol}) => symbol);
   return <div className="marketNotice">
     <p className="notice">Practice mode. Balances and payouts are simulated.</p>
     <p className="attribution" role="status">
       <a href={COINGECKO_API_URL} target="_blank" rel="noreferrer">Data by CoinGecko API</a> ·{" "}
       {loading ? "Fetching prices…" : Number.isFinite(stamp) && <>As of {utc(stamp)}</>}
-      {!loading && (!market.SOL || !market.BTC) && <> {["SOL","BTC"].filter(s => !market[s as "SOL" | "BTC"]).join(" and ")} price unavailable or stale. <button className="retry" onClick={refresh}>Retry</button></>}
+      {!loading && missing.length > 0 && <> {missing.join(", ")} price unavailable or stale. <button className="retry" onClick={refresh}>Retry</button></>}
     </p>
   </div>;
 }

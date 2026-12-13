@@ -8,7 +8,7 @@ const manrope = localFont({ src: "./fonts/manrope.woff2", weight: "200 800", dis
 
 export const metadata: Metadata = {
   title: "Buffer",
-  description: "Explore a cash-settled position with a 10% buffer on SOL or a 5% buffer on bitcoin. Gains are capped and losses beyond the buffer are yours.",
+  description: "Explore cash-settled buffers on SOL and bitcoin, or try Tesla xStock in practice mode. Gains are capped and losses beyond the buffer are yours.",
 };
 
 export default function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {

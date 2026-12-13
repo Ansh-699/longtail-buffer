@@ -6,12 +6,12 @@ export default function How() {
     <Shell>
       <div className="intro">
         <h1>How it works</h1>
-        <p className="lede">A position is a 30-day agreement in USDC about the price of SOL or bitcoin. You never hold the asset.</p>
+        <p className="lede">A position tracks a price for 30 days and pays out in USDC. You never hold the asset. Practice mode also lets you try a 10% buffer on the Tesla xStock token. This option is unavailable on the configured network.</p>
       </div>
       <Compare />
-      <Card title="Step by step" wide>
+      <Card title="On a configured network" wide>
         <ol className="steps">
-          <li>On a configured network, sign in by email and connect an embedded Solana wallet.</li>
+          <li>Sign in by email and connect an embedded Solana wallet.</li>
           <li>Deposit USDC from that wallet with one signature. USDC stays in a vault on Solana that only the program can move.</li>
           <li>Choose SOL with a 10% buffer or bitcoin with a 5% buffer. The gain cap moves with the market until you buy. Your cap is then fixed.</li>
           <li>The pool sets aside your largest possible gain at that moment. It cannot owe you more than it holds for you.</li>

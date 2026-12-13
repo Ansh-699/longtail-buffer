@@ -1,6 +1,6 @@
 # Buffer on Cloudflare
 
-[buffer.ansht.in](https://buffer.ansht.in) serves seven prebuilt Next.js pages with navigation payloads. Practice balances, positions and pool shares stay in the browser tab. Prices and price history come from CoinGecko. The hosted build simulates settlement and has no wallet signing or blockchain access.
+[buffer.ansht.in](https://buffer.ansht.in) serves eight prebuilt Next.js pages with navigation payloads. Practice balances, positions and pool shares stay in the browser tab. Prices and price history come from CoinGecko. The hosted build simulates settlement and has no wallet signing or blockchain access. The practice-only `/buy/TSLA` route gives Tesla xStock a 10% loss buffer and records the token’s quoted entry price. It never requests a stock or token transfer.
 
 ## Market data
 
@@ -23,7 +23,7 @@ WRANGLER_SEND_METRICS=false wrangler dev --local --config wrangler.json --ip 127
 
 Preparation clears public wallet and chain settings, runs the bundle checks and starts a temporary loopback server. It validates every practice page and navigation response before replacing the generated `public/` directory. The browser loads Manrope from the same Worker. Its SIL Open Font License is served at `/OFL.txt`.
 
-In a second terminal run `node verify.mjs` from this directory. Playwright and Chrome check live same-origin quotes against the displayed SOL and BTC prices, modeled payouts, direct links, browser isolation and rejected writes. At least one asset must have an offer. Use `pnpm test:browser` from the repository root against a practice build running on port 3917 to exercise deterministic market changes and outages without provider credentials.
+In a second terminal run `node verify.mjs` from this directory. Playwright and Chrome check live same-origin quotes against the displayed SOL, BTC and Tesla xStock prices, modeled payouts, direct links, browser isolation and rejected writes. At least one asset must have an offer. If the TSLA feed is unavailable, verification checks the disabled order instead. Use `pnpm test:browser` from the repository root against a practice build running on port 3917 to exercise deterministic market changes and outages without provider credentials.
 
 ## Publish
 

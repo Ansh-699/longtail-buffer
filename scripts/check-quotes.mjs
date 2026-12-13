@@ -84,6 +84,7 @@ try {
     await page.goto("/");
     const cap = page.getByText("+9.75%", { exact: true });
     await cap.waitFor();
+    assert.equal(await page.locator('a[href="/buy/TSLA"]').count(), 0);
     await page.getByRole("button", { name: "BTC", exact: true }).click();
     await page.getByText("Cap +6.1%", { exact: true }).waitFor();
     await page.getByRole("link", { name: "Buy SOL with a buffer" }).click();
@@ -110,6 +111,9 @@ try {
       assert.equal(await cap.count(), 0);
       await cap.waitFor();
     }
+    await page.goto("/buy/TSLA");
+    await page.getByText(/That asset is not listed/).waitFor();
+    assert.equal(await page.getByRole("button", {name: /Open sample position|Buy TSLA/}).count(), 0);
     assert.deepEqual(errors, []);
     console.log("PASS configured quotes, valuation age, outage and recovery at " + width + "px");
     await page.close();

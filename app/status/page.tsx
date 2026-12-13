@@ -4,7 +4,7 @@ import { CONSTANTS, poolNav } from "@/clients/buffer/src/index.ts";
 import { Attribution, Card, Shell, utc } from "@/components/ui.tsx";
 import { Coin } from "@/components/coin.tsx";
 import { usePractice } from "@/components/practice-provider.tsx";
-import { balances, initial, terms } from "@/features/buffer/practice.ts";
+import { balances, initial, practiceAssets, terms } from "@/features/buffer/practice.ts";
 import { BUFFER_CONFIG, configured } from "@/features/buffer/config.ts";
 import { DAY, freshPoolMark, pct, usd } from "@/features/buffer/model.ts";
 import { useNow, usePolled, useRollup } from "@/features/buffer/use-buffer.ts";
@@ -164,11 +164,11 @@ function PracticeStatus() {
           <div className="row">Pool utilization<strong>{pct(Number(locked * 10000n / state.pool))} / 80%</strong></div>
         </Card>
         <Card title="30-day model quotes">
-          {BUFFER_CONFIG.assets.map(({symbol}) => {
+          {practiceAssets.map(({symbol, name}) => {
             const tick = market[symbol];
             const {buffer, cap} = terms(symbol, tick);
             return <div key={symbol}>
-              <div className="row"><strong className="asset"><Coin symbol={symbol}/>{symbol}</strong>
+              <div className="row"><strong className="asset"><Coin symbol={symbol}/>{symbol === "TSLA" ? name : symbol}</strong>
                 <strong>{tick ? "$" + usd(tick.price) : "—"}</strong></div>
               <p className="muted">{tick ? <>{utc(tick.asOf)} · {pct(tick.volBps)} annualized volatility<br/>{pct(buffer)} buffer · {cap ? pct(cap) + " cap" : "No offer"}</> : loading ? "Fetching prices…" : "Quote unavailable"}</p>
             </div>;

@@ -1,9 +1,12 @@
-import { CONSTANTS, USDC, exitCeilingAtoms, lockAtoms, mark, payoffAtoms, positionValue, type AssetInfo } from "@/clients/buffer/src/index.ts";
+import { ASSETS, CONSTANTS, USDC, exitCeilingAtoms, lockAtoms, mark, payoffAtoms, positionValue } from "@/clients/buffer/src/index.ts";
 import type { Market, Quote } from "@/deploy/cloudflare/market.ts";
 import { DAY } from "./model.ts";
 
-type Symbol = AssetInfo["symbol"];
-export const buffers = { SOL: 1000, BTC: 500 } as const;
+// The tokenized stock is practice-only. It has no on-chain index or series.
+export const practiceAssets = [...ASSETS, { symbol: "TSLA", name: "Tesla xStock" }] as const;
+export type PracticeAsset = (typeof practiceAssets)[number];
+type Symbol = PracticeAsset["symbol"];
+export const buffers = { SOL: 1000, BTC: 500, TSLA: 1000 } as const;
 export type Tick = Pick<Quote, "price" | "volBps" | "asOf">;
 type Tape = Partial<Record<Symbol, Tick>>;
 export type Example = { id: number; symbol: Symbol; amount: bigint; exiting: boolean; strike: number; opened: number; cap: number };
@@ -14,7 +17,7 @@ function valid(tick: Tick | undefined): tick is Tick {
 
 export function current(market: Market | null, now: number): Market {
   const fresh: Market = {};
-  for (const symbol of ["SOL", "BTC", "TSLA"] as const) {
+  for (const {symbol} of practiceAssets) {
     const q = market?.[symbol];
     if (valid(q) && q.asOf >= now - 180 && q.asOf <= now + 30 && q.through >= (now - 10800) * 1000 &&
         q.through <= (now + 60) * 1000 && Array.isArray(q.points) && q.points.length >= 2 &&
@@ -79,7 +82,7 @@ export function apply(s: Ledger, e: Event): Ledger {
   let label: string;
   switch (e.kind) {
     case "buy": {
-      if (!Object.hasOwn(buffers, e.symbol) || amount < CONSTANTS.MIN_NOTIONAL) throw Error("Choose SOL or BTC and at least 20 USDC.");
+      if (!Object.hasOwn(buffers, e.symbol) || amount < CONSTANTS.MIN_NOTIONAL) throw Error("Choose a listed asset and at least 20 USDC.");
       if (s.open.length >= CONSTANTS.MAX_POSITIONS) throw Error("Settle a position before opening another.");
       const tick = e.market?.[e.symbol];
       const { cap } = terms(e.symbol, tick);

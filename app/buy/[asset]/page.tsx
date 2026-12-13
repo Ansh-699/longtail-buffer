@@ -3,7 +3,7 @@
 import { use, useEffect, useState } from "react";
 import Link from "next/link";
 
-import { CONSTANTS, type AssetInfo } from "@/clients/buffer/src/index.ts";
+import { CONSTANTS } from "@/clients/buffer/src/index.ts";
 import { useAccount } from "@/components/app-providers.tsx";
 import { ActivityLog, Attribution, Card, Shell, Sparkline, cashOf, utc } from "@/components/ui.tsx";
 import { assetBySymbol, configured } from "@/features/buffer/config.ts";
@@ -13,10 +13,11 @@ import { useActions, useBase, useNow, useRollup } from "@/features/buffer/use-bu
 import { Coin } from "@/components/coin.tsx";
 import { Scenario } from "@/components/payoff.tsx";
 import { usePractice } from "@/components/practice-provider.tsx";
-import { buffers, terms, valuation, type Example } from "@/features/buffer/practice.ts";
+import { buffers, practiceAssets, terms, valuation, type Example, type PracticeAsset } from "@/features/buffer/practice.ts";
 
 export default function Buy({ params }: { params: Promise<{ asset: string }> }) {
-  const asset = assetBySymbol(use(params).asset);
+  const symbol = use(params).asset.toUpperCase();
+  const asset = assetBySymbol(symbol);
   const account = useAccount();
   const { data: rollup, error: rollupError, refresh: refreshRollup } = useRollup(account.address);
   const { data: base, error: baseError, refresh: refreshBase } = useBase(account.address);
@@ -41,6 +42,10 @@ export default function Buy({ params }: { params: Promise<{ asset: string }> }) 
     };
   }, [asset]);
 
+  if (!configured()) {
+    const trial = practiceAssets.find(item => item.symbol === symbol);
+    if (trial) return <Practice key={trial.symbol} asset={trial} />;
+  }
   if (!asset) {
     return (
       <Shell>
@@ -53,7 +58,6 @@ export default function Buy({ params }: { params: Promise<{ asset: string }> }) 
     );
   }
 
-  if (!configured()) return <Practice key={asset.symbol} symbol={asset.symbol} />;
   const listing = listingFor(buyable(rollup?.table ?? null, rollup?.board ?? null, asset.index, now), 30);
   const tier = CONSTANTS.BUFFER_TIERS.indexOf(buffers[asset.symbol]);
   const quoted = offer(listing, rollupError ? null : rollup?.board ?? null, tier, now);
@@ -157,7 +161,7 @@ export default function Buy({ params }: { params: Promise<{ asset: string }> }) 
   );
 }
 
-function Practice({ symbol }: { symbol: AssetInfo["symbol"] }) {
+function Practice({ asset: {symbol, name} }: { asset: PracticeAsset }) {
   const { state, act, ready, market, loading } = usePractice()!;
   const [text, setText] = useState("100");
   const [move, setMove] = useState(-20);
@@ -198,7 +202,8 @@ function Practice({ symbol }: { symbol: AssetInfo["symbol"] }) {
   }
   return <Shell>
     <div className="intro"><Link href="/">Choose a different asset</Link>
-      <h1 className="asset"><Coin symbol={symbol}/>{symbol === "SOL" ? "Solana" : "Bitcoin"} buffer</h1>
+      <h1 className="asset"><Coin symbol={symbol}/>{name} buffer</h1>
+      {symbol === "TSLA" && <p>Practice only. The price tracks the Tesla xStock token. You receive no shares or tokens.</p>}
       <p>At expiry, you take losses beyond the first {pct(buffer)}. {cap > 0 && <>Keep gains up to {pct(cap)}.</>}</p>
     </div>
     <div className="desk">

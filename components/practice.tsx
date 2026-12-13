@@ -58,7 +58,7 @@ export function PracticeAccount({ earn = false }: { earn?: boolean }) {
             <div className="row"><strong className="asset"><Coin symbol={p.symbol} />{p.symbol} · ${usd(p.amount)}</strong><span className="pill">{pct(buffers[p.symbol])} buffer</span></div>
             <p className="muted">Entry ${usd(p.strike)} · Locked cap {pct(p.cap)}</p>
             {mark && tick ? <>
-              <div className="row"><span>{p.symbol} now</span><strong>${usd(tick.price)}</strong></div>
+              <div className="row"><span>{p.symbol === "TSLA" ? "Tesla xStock" : p.symbol} now</span><strong>${usd(tick.price)}</strong></div>
               <div className="row"><span>Estimated value</span><strong>${usd(mark.value)}</strong></div>
               <p className="muted">Estimated exit ${usd(mark.exit)} after a 0.25% spread, subject to the exit ceiling.</p>
             </> : <p className="muted">Waiting for current prices to estimate an early exit.</p>}

@@ -1,7 +1,7 @@
 "use client";
 
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react";
-import { apply, current, initial, restore, type Event, type Ledger } from "@/features/buffer/practice.ts";
+import { apply, current, initial, practiceAssets, restore, type Event, type Ledger } from "@/features/buffer/practice.ts";
 import { useNow, usePolled } from "@/features/buffer/use-buffer.ts";
 import type { Market } from "@/deploy/cloudflare/market.ts";
 
@@ -65,7 +65,9 @@ export function PracticeProvider({ children }: { children: ReactNode }) {
       if (action !== "reset" && ["buy", "fill", "provide", "release"].includes(action.kind)) {
         const quotes = current(feed.data, Math.floor(Date.now() / 1000));
         const tape: Event["market"] = {};
-        for (const symbol of ["SOL", "BTC"] as const) {
+        for (const {symbol} of practiceAssets) {
+          if (action.kind === "buy" && symbol !== action.symbol) continue;
+          if (action.kind !== "buy" && !ledger.current.open.some(p => p.symbol === symbol)) continue;
           const q = quotes[symbol];
           if (q) tape[symbol] = { price: q.price, volBps: q.volBps, asOf: q.asOf };
         }

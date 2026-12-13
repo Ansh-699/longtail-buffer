@@ -10,7 +10,7 @@ import time
 
 base = Path(__file__).resolve().parent
 root = base.parents[1]
-routes = ["/", "/buy/SOL", "/buy/BTC", "/how", "/status", "/earn", "/positions"]
+routes = ["/", "/buy/SOL", "/buy/BTC", "/buy/TSLA", "/how", "/status", "/earn", "/positions"]
 # Next.js reads dotenv files even when invoked with a clean environment.
 # Explicitly clear public configuration to keep the preview in practice mode.
 env = {

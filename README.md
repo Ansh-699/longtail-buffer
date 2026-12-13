@@ -8,11 +8,11 @@ A Buffer position is a cash-settled agreement in USDC. Losses inside the buffer 
 
 Built for the Consumer track of the CoinGecko Long Tail hackathon on one stack: a Pinocchio program, a Rust service, a MagicBlock rollup, Privy login, CoinGecko data. Shared plumbing comes from `rollup-kit` (a sibling repository, depended on by path).
 
-**13 Dec 2026 · Consumer preview.** Run `pnpm dev` with the program ID and mint unset and a CoinGecko Pro API key supplied as the server environment variable `COINGECKO_API_KEY`. The browser requests `/api/market` every minute. Choose SOL or BTC to see its current spot price and 30-day history. Its modeled cap uses annualized volatility estimated from those hourly prices. Opening a position locks its entry price and cap. The slider sets a hypothetical price at expiry so you can compare the payout against holding the asset. Missing or stale quotes disable new positions for that asset.
+**13 Dec 2026 · Consumer preview.** Run `pnpm dev` with the program ID and mint unset and a CoinGecko Pro API key supplied as the server environment variable `COINGECKO_API_KEY`. The browser requests `/api/market` every minute. Choose SOL, BTC or [Tesla xStock](https://buffer.ansht.in/buy/TSLA) to see its current spot price and 30-day history. Its modeled cap uses annualized volatility estimated from those hourly prices. Opening a position locks its entry price and cap. The slider sets a hypothetical price at expiry so you can compare the payout against holding the asset. Missing or stale quotes disable new positions for that asset.
 
 Positions lets you deposit and withdraw practice cash, manage up to eight positions, request or cancel an exit and simulate settlement. Early exits and pool share values use the latest spot and volatility. Earn lets you supply and redeem shares. Status reconciles all $12,000 of practice capital. A session journal with the market inputs needed to replay those actions expires 20 hours after the first action. You can clear it sooner with Reset practice. Practice mode never requests a signature.
 
-How it works includes a separate calculator for 7 and 30 days, three buffers, adjustable volatility and tokenized Tesla (Tesla xStock). It defaults to realized volatility when available. Moving the volatility slider substitutes your own assumption. The zero-drift model uses a 45 basis point budget and the service’s volatility stress band. A modeled cap below 2% produces no quote. These extra scenarios cannot be purchased.
+How it works includes a separate calculator for 7 and 30 days, three buffers, adjustable volatility and tokenized Tesla (Tesla xStock). It defaults to realized volatility when available. Moving the volatility slider substitutes your own assumption. The zero-drift model uses a 45 basis point budget and the service’s volatility stress band. A modeled cap below 2% produces no quote. Only the 30-day terms on the home page open practice positions. Tesla xStock uses a 10% buffer and the token’s own price feed. It has no on-chain listing, ownership rights or dividends in this simulation. The configured network and hedge backtest still support only SOL and BTC.
 
 On a configured network, the Positions page opens the account on the first deposit, shows available wallet funds and pending withdrawals, and blocks paused or unaffordable transfers. For a devnet test mint only, set NEXT_PUBLIC_CLUSTER=devnet and NEXT_PUBLIC_ENABLE_FAUCET=1 with FAUCET_KEYPAIR_JSON on the server to enable the test-token button. Pool redemptions accept a percentage of the shares and show the expected payment before signing.
 
@@ -53,7 +53,7 @@ cargo test -p pricing -p bufferd                                   # 23 + 63 (5 
 
 # The client, the app and its checks
 pnpm install
-pnpm test                 # 79 app, client and route checks plus 3 script checks
+pnpm test                 # 80 app, client and route checks plus 3 script checks
 pnpm typecheck
 pnpm build                # Next.js production build
 pnpm start -p 3917 &      # then:

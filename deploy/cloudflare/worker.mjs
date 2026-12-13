@@ -1,7 +1,7 @@
 import { quotes } from "./market.ts";
 
 // Buffer's captured Next.js pages include separate payloads for client navigation.
-const pages = new Set(["/", "/buy/SOL", "/buy/BTC", "/how", "/status", "/earn", "/positions"]);
+const pages = new Set(["/", "/buy/SOL", "/buy/BTC", "/buy/TSLA", "/how", "/status", "/earn", "/positions"]);
 const policy = "default-src 'self'; base-uri 'none'; form-action 'self'; connect-src 'self'; frame-src 'none'; frame-ancestors 'none'; img-src 'self' data: blob:; font-src 'self' data:; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; object-src 'none'";
 
 export default {

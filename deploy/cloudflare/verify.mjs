@@ -30,8 +30,17 @@ try {
     const {market, attribution} = JSON.parse(body);
     assert.match(attribution, /CoinGecko/);
     let traded = false;
-    for (const symbol of ["SOL","BTC"]) {
+    for (const symbol of ["SOL","BTC","TSLA"]) {
       const tick = market[symbol];
+      if (!tick && symbol === "TSLA") {
+        await link("Try TSLA with a buffer");
+        await page.getByText(/TSLA price unavailable or stale/).waitFor();
+        assert.ok(await page.getByRole("button", {name:"Open sample position"}).isDisabled());
+        assert.equal(await page.getByRole("slider").count(), 0);
+        console.log("Tesla xStock quote unavailable. Verified disabled practice order.");
+        await link("Buy");
+        continue;
+      }
       assert.ok(tick && tick.volBps > 0 && tick.price > 0 && tick.points.length >= 29, symbol + " needs valid pricing history");
       const age = Date.now() - tick.asOf * 1000;
       assert.ok(age >= -30_000 && age <= 180_000 && tick.through >= Date.now() - 10_800_000, symbol + " must be fresh");
@@ -51,6 +60,7 @@ try {
         await click("Settle at this price");
         const paid = page.getByRole("status").filter({hasText:"Settled"}).locator("strong");
         assert.equal(await paid.innerText(), "$" + (100 + cap).toFixed(2));
+        console.log("Verified", symbol, "market quote and practice payout");
         traded = true;
       }
       await link("Buy");
@@ -65,7 +75,7 @@ try {
     assert.equal(await page.locator(".headline").innerText(),"$12,000.00");
 
     assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
-    for(const [path, heading] of Object.entries({"/":"Choose your buffer","/buy/SOL":"Solana buffer","/buy/BTC":"Bitcoin buffer","/how":"How it works","/status":"Practice status","/positions":"Your positions","/earn":"Liquidity pool"})){
+    for(const [path, heading] of Object.entries({"/":"Choose your buffer","/buy/SOL":"Solana buffer","/buy/BTC":"Bitcoin buffer","/buy/TSLA":"Tesla xStock buffer","/how":"How it works","/status":"Practice status","/positions":"Your positions","/earn":"Liquidity pool"})){
       await page.goto(origin+path);
       await page.getByRole("heading",{name:heading,exact:true}).waitFor();
       await page.locator(".marketNotice").getByText(/As of/).waitFor();

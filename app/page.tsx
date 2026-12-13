@@ -11,7 +11,7 @@ import { Sculpture } from "@/components/sculpture.tsx";
 import { Scenario } from "@/components/payoff.tsx";
 import { BUFFER_CONFIG, configured } from "@/features/buffer/config.ts";
 import { buyable, freshPrice, listingFor, offer, pct, usd } from "@/features/buffer/model.ts";
-import { buffers, terms } from "@/features/buffer/practice.ts";
+import { buffers, practiceAssets, terms, type PracticeAsset } from "@/features/buffer/practice.ts";
 import { usePractice } from "@/components/practice-provider.tsx";
 import { useBase, useNow, useRollup } from "@/features/buffer/use-buffer.ts";
 
@@ -22,18 +22,19 @@ export default function Home() {
   const base = useBase(account.address).data;
   const now = useNow();
   const [move, setMove] = useState(-20);
-  const [symbol, setSymbol] = useState<"SOL" | "BTC">("SOL");
-  const offers = BUFFER_CONFIG.assets.map(asset => {
+  const [symbol, setSymbol] = useState<PracticeAsset["symbol"]>("SOL");
+  const assets = practice ? practiceAssets : BUFFER_CONFIG.assets;
+  const offers = assets.map(asset => {
     if (practice) {
       const model = terms(asset.symbol, practice.market[asset.symbol]);
       return model.cap ? model : null;
     }
-    if (error) return null;
+    if (error || !("index" in asset)) return null;
     const listing = listingFor(buyable(rollup?.table ?? null, rollup?.board ?? null, asset.index, now), 30);
     const quote = offer(listing, rollup?.board ?? null, CONSTANTS.BUFFER_TIERS.indexOf(buffers[asset.symbol]), now);
     return quote.ok ? {buffer: quote.bufferBps, cap: quote.capBps} : null;
   });
-  const selected = offers[BUFFER_CONFIG.assets.findIndex(a => a.symbol === symbol)];
+  const selected = offers[assets.findIndex(a => a.symbol === symbol)];
 
   return (
     <Shell cash={cashOf(rollup, base)}>
@@ -51,14 +52,14 @@ export default function Home() {
         <Sculpture symbol={symbol} move={move} />
         <div className="quotes">
           {error && configured() && <p role="alert" className="error">Quotes unavailable. Reconnecting to the price board.</p>}
-          {BUFFER_CONFIG.assets.map((asset, i) => {
-            const price = rollup?.board?.assets[asset.index];
+          {assets.map((asset, i) => {
+            const price = "index" in asset ? rollup?.board?.assets[asset.index] : undefined;
             const quote = offers[i];
             const tick = practice?.market[asset.symbol];
             return <Link key={asset.symbol} className="quote" href={"/buy/"+asset.symbol}
               aria-label={(configured() ? "Buy " : "Try ") + asset.symbol + " with a buffer"}
-              onPointerEnter={e => { if (e.pointerType !== "touch") setSymbol(asset.symbol); }}
-              onFocus={() => setSymbol(asset.symbol)}>
+              onPointerEnter={e => { if (quote && e.pointerType !== "touch") setSymbol(asset.symbol); }}
+              onFocus={() => { if (quote) setSymbol(asset.symbol); }}>
               <span className="asset"><Coin symbol={asset.symbol}/><strong>{asset.name}
                 <small>{tick ? "$" + usd(tick.price) : configured() && freshPrice(price, now) ? "$"+usd(price.price) : asset.symbol}</small>
               </strong></span>
@@ -80,7 +81,7 @@ export default function Home() {
             <p className="eyebrow">Payout simulator</p>
             <h2>What happens to $100?</h2>
           </div>
-          <div className="switch">{BUFFER_CONFIG.assets.map(a =>
+          <div className="switch">{assets.map(a =>
             <button key={a.symbol} aria-pressed={a.symbol === symbol} onClick={() => setSymbol(a.symbol)}><Coin symbol={a.symbol} />{a.symbol}</button>)}</div>
         </div>
         {selected ? <>
