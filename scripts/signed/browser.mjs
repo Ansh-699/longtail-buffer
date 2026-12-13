@@ -299,8 +299,12 @@ try {
   const checkpoint = [p.beginCheckpoint({ keeper: me }), await p.checkpointUser({ owner }), await p.checkpointUser({ owner: lp.address }), await p.finishCheckpoint({ keeper: me })];
   if (rollup) {
     for (const ix of checkpoint) await step("Commit checkpoint", [ix]);
-    await waitFor("checkpoint commit", async () => (await read(p.pdas.checkpoint, decodeCheckpoint, rpc)).completeId === 1n);
-    assert.equal((await read(mine.user, decodeUser, rpc)).ckptLimit, payout);
+    const { completeId } = await read(p.pdas.checkpoint, decodeCheckpoint);
+    assert(completeId > 0n);
+    await waitFor("checkpoint commit", async () => (await read(p.pdas.checkpoint, decodeCheckpoint, rpc)).completeId === completeId);
+    const committed = await read(mine.user, decodeUser, rpc);
+    assert.equal(committed.ckptId, completeId);
+    assert.equal(committed.ckptLimit, payout);
   } else await step("Checkpoint balances", checkpoint);
   await page.goto("/positions");
   await page.getByRole("radio", { name: "Withdraw" }).click();
