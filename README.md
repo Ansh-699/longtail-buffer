@@ -16,7 +16,7 @@ How it works includes a separate calculator for 7 and 30 days, three buffers, ad
 
 On a configured network, the Positions page opens the account on the first deposit, shows available wallet funds and pending withdrawals, and blocks paused or unaffordable transfers. For a devnet test mint only, set NEXT_PUBLIC_CLUSTER=devnet and NEXT_PUBLIC_ENABLE_FAUCET=1 with FAUCET_KEYPAIR_JSON on the server to enable the test-token button. Pool redemptions accept a percentage of the shares and show the expected payment before signing.
 
-The hosted app uses practice balances. Live deposits and trading are disabled there. The separate Privy setup supports email login. Embedded Solana wallet creation is off. The [local signed browser check](docs/runbook.md#check-the-browser-and-on-chain-receipts) uses disposable wallets and a local identity issuer. Real Privy signing still needs verification. The backtest supports only 30-day SOL at 10% and BTC at 5%, with a hedge. The hedger runs on paper. Do not use real funds.
+The hosted app uses practice balances. Live deposits and trading are disabled there. The configured app offers email login only and requests an embedded Solana wallet. Wallet creation is off in Privy, so orders and transfers stay disabled without a linked embedded wallet. The [local signed browser check](docs/runbook.md#check-the-browser-and-on-chain-receipts) uses disposable wallets and a local identity issuer. Real Privy signing still needs verification. The backtest supports only 30-day SOL at 10% and BTC at 5%, with a hedge. The hedger runs on paper. Do not use real funds.
 
 [One-minute walkthrough](docs/buffer.mp4) · [English captions](docs/buffer.srt)
 
@@ -189,4 +189,4 @@ docs/                architecture, backtest, cost, runbook, screenshots/
 
 ### Private CI
 
-GitHub Actions checks out [rollup-kit](https://github.com/Ansh-699/rollup-kit) as a sibling directory at `8ee6af97ba10b9f2fcca111fc0630cd52971e1ca`. The repository secret `ROLLUP_KIT_SSH_KEY` holds a dedicated read-only key. To reproduce locally, clone the kit beside this project, check out the pinned revision and run `pnpm install --frozen-lockfile` in the kit first.
+GitHub Actions checks out [rollup-kit](https://github.com/Ansh-699/rollup-kit) as a sibling directory at `be1a8d137b97467d72805eb9e292a1bfe6c7ac2d`. The repository secret `ROLLUP_KIT_SSH_KEY` holds a dedicated read-only key. To reproduce locally, clone the kit beside this project, check out the pinned revision and run `pnpm install --frozen-lockfile` in the kit first.

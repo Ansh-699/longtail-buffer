@@ -7,7 +7,7 @@ import { CONSTANTS } from "@/clients/buffer/src/index.ts";
 import { useAccount } from "@/components/app-providers.tsx";
 import { ActivityLog, Attribution, Card, Shell, Sparkline, cashOf, utc } from "@/components/ui.tsx";
 import { assetBySymbol, configured } from "@/features/buffer/config.ts";
-import { DAY, buyable, capacity, depositNeeded, freshPrice, listingFor, minCap, offer, outcomes, parseUsd, pct, usd } from "@/features/buffer/model.ts";
+import { buyable, capacity, depositNeeded, freshPrice, listingFor, minCap, offer, outcomes, parseUsd, pct, usd } from "@/features/buffer/model.ts";
 import { useActions, useBase, useNow, useRollup } from "@/features/buffer/use-buffer.ts";
 
 import { Coin } from "@/components/coin.tsx";
@@ -139,8 +139,10 @@ export default function Buy({ params }: { params: Promise<{ asset: string }> }) 
               </ul>
             )}
             <p className="muted" style={{ margin: 0 }}>
-              Settles in cash at 16:00 UTC in {Math.round((quoted.expiry - now) / DAY)} days, at the average price over the last 30 minutes. Below the
-              buffer you take the loss beyond it. Minimum cap accepted on purchase is {pct(minCap(quoted.capBps))}.
+              Expires <time dateTime={new Date(quoted.expiry * 1000).toISOString()}>{new Date(quoted.expiry * 1000).toLocaleString("en-GB", {
+                timeZone: "UTC", day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit",
+              })} UTC</time>. The average price over the last 30 minutes determines your payout.
+              You bear losses beyond the buffer. Minimum gain cap at purchase is {pct(minCap(quoted.capBps))}.
             </p>
           </>
         )}

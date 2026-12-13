@@ -5,28 +5,33 @@ import { spawn } from "node:child_process";
 import { generateKeyPairSync, sign } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { setTimeout as wait } from "node:timers/promises";
-import { generateKeyPairSigner } from "@solana/kit";
+import { generateKeyPairSigner, lamports } from "@solana/kit";
 import { chromium } from "playwright";
-import { createMintInstructions, instruction, keyPairSigner, MINT_SIZE, rs, TOKEN_PROGRAM_ID, transferInstruction, w } from "rollup-kit-web";
-import { accountBytes, createTokenAccount, loadSigner, mintTo, rpcFor, send } from "rollup-kit-web/scripts";
-import { BufferProgram, CONSTANTS as C, decodeBoard, decodePool, decodeReceipt, decodeTicket, decodeUser, USDC } from "../../clients/buffer/src/index.ts";
+import { createMintInstructions, instruction, keyPairSigner, MINT_SIZE, topUp, topUpRentPoolPda, rs, TOKEN_PROGRAM_ID, transferInstruction, w } from "rollup-kit-web";
+import { accountBytes, createTokenAccount, fetchTx, loadSigner, mintTo, rpcFor, send } from "rollup-kit-web/scripts";
+import { BufferProgram, CONSTANTS as C, decodeBoard, decodeCheckpoint, decodePool, decodeReceipt, decodeTicket, decodeUser, USDC } from "../../clients/buffer/src/index.ts";
 import { initBoard, waitFor } from "../common.mjs";
 
 const [, , dir, mode] = process.argv;
-const url = "http://127.0.0.1:18999", web = "http://127.0.0.1:18988";
+const rollup = mode === "rollup";
+const url = rollup ? "http://127.0.0.1:8899" : "http://127.0.0.1:18999";
+const web = rollup ? "http://127.0.0.1:18987" : "http://127.0.0.1:18988";
 const rpc = rpcFor(url);
+const er = rollup ? rpcFor("http://127.0.0.1:7799") : rpc;
 const [admin, relay, mint, id] = await Promise.all(["admin", "relay", "mint", "program"].map(name => loadSigner(`${dir}/${name}.json`)));
-const p = await BufferProgram.at(id.address, mint.address);
+const p = await BufferProgram.at(id.address, mint.address, rollup ? "mAGicPQYBMvcYveUZA5F5UNNwyHvfYh5xkLS2Fr1mev" : undefined);
 const [user, lp, reporter] = await Promise.all([1, 2, 3].map(() => generateKeyPairSigner()));
 const owner = user.address;
 const mine = await p.user(owner);
 const ata = await p.token(owner);
-const read = async (key, decode) => decode((await accountBytes(rpc, key)).data);
+const read = async (key, decode, bank = er) => decode((await accountBytes(bank, key)).data);
 const position = () => read(mine.user, decodeUser);
 const pool = () => read(p.pdas.pool, decodePool);
 const balance = async key => BigInt((await rpc.getTokenAccountBalance(key, { commitment: "confirmed" }).send()).value.amount);
 const options = { send: true };
-const step = (label, instructions, payer = admin, extra = [], log = console.log) => send(options, rpc, label, instructions, payer, extra, log);
+const on = bank => (label, instructions, payer = admin, extra = [], log = console.log) => send(options, bank, label, instructions, payer, extra, log);
+const step = on(er);
+const baseStep = on(rpc);
 const me = admin.address;
 const settings = { protocolFeeBps: 10, exitSpreadBps: 50, utilMaxBps: 8000, withdrawFee: 0, redeemDelayS: 3 };
 const deposit = 300n * USDC, seed = 2_000n * USDC;
@@ -43,19 +48,38 @@ async function advance(seconds) {
   offset = seconds - Math.floor(Date.now() / 1000);
 }
 const price = (publishTime, amount = 150n) => p.postPrice({ reporter: reporter.address, asset: 0, price: amount * USDC, confidence: 0, publishTime, volBps: 8000, fwdBps: 0 });
-await step("Fund fresh signers", [user, lp, relay, reporter].map(key => transferInstruction(me, key.address, 1_000_000_000n)));
-const lamports = await rpc.getMinimumBalanceForRentExemption(BigInt(MINT_SIZE)).send();
-await step("Create test USDC", createMintInstructions({ payer: me, mint: mint.address, authority: me, decimals: 6, lamports }), admin, [mint]);
+if (rollup) {
+  const signature = await rpc.requestAirdrop(me, lamports(10_000_000_000n)).send();
+  await waitFor("local admin funding", async () => (await rpc.getSignatureStatuses([signature]).send()).value[0]?.confirmationStatus);
+}
+// Agave 4.2.1 reports a healthy RPC and the genesis balance at slot zero,
+// but rejects the first debit until the validator starts producing slots.
+if (mode === "agave") {
+  await waitFor("finalized post-genesis admin funding", async () => {
+    const { context, value } = await rpc.getBalance(me, { commitment: "finalized" }).send();
+    return context.slot > 0n && value >= 5_000_000_000n;
+  }, 60_000);
+}
+await baseStep("Fund fresh signers", [user, lp, relay, reporter].map(key => transferInstruction(me, key.address, 1_000_000_000n)));
+const mintRent = await rpc.getMinimumBalanceForRentExemption(BigInt(MINT_SIZE)).send();
+await baseStep("Create test USDC", createMintInstructions({ payer: me, mint: mint.address, authority: me, decimals: 6, lamports: mintRent }), admin, [mint]);
 await mintTo(options, rpc, admin, mint.address, owner, deposit);
 await mintTo(options, rpc, admin, mint.address, lp.address, seed);
-await step("Configure vault", [
+await baseStep("Configure vault", [
   p.initConfig({ admin: me, settings }),
   p.setRoles({ admin: me, settings, newAdmin: me, guardian: me, reporters: [reporter.address, reporter.address], keeper: me, treasury: me }),
   p.setAsset({ admin: me, asset: 0, enabled: 1, settleSource: 0, maxCapBps: 3000, maxSeriesNotional: 100_000n * USDC }),
 ]);
-await step("Initialize pool and checkpoint", [await p.initSingletons({ admin: me })]);
-await initBoard(options, rpc, p, admin);
-await step("Open LP account", [await p.openAccount({ owner: lp.address, payer: lp.address }), await p.deposit({ owner: lp.address, amount: seed })], lp);
+await baseStep("Initialize pool and checkpoint", [await p.initSingletons({ admin: me })]);
+if (rollup) {
+  await waitFor("pool delegation", async () => (await accountBytes(er, p.pdas.pool))?.owner === p.program);
+  await baseStep("Fund local rent pool", [transferInstruction(me, await topUpRentPoolPda(), 50_000_000n)]);
+  await baseStep("Fund checkpoint payer", [await topUp(me, p.pdas.checkpoint, 200_000_000n)]);
+  await waitFor("fee payer funding", async () => (await accountBytes(er, p.pdas.checkpoint))?.lamports >= 200_000_000n);
+}
+await initBoard(options, er, p, admin);
+if (rollup) assert.equal(await accountBytes(rpc, p.board), null);
+await baseStep("Open LP account", [await p.openAccount({ owner: lp.address, payer: lp.address }), await p.deposit({ owner: lp.address, amount: seed })], lp);
 await step("List 30-day SOL", [p.listSeries({ keeper: me, slot: 0, asset: 0, expiry, buyUntil: expiry - C.FIXING_WINDOW, maxCapBps: 3000, maxNotional: 10_000n * USDC })]);
 
 // A temporary issuer and its public verification key exist only for this run.
@@ -67,7 +91,7 @@ function session(exp) {
   const payload = encode({ alg: "ES256" }) + "." + claims;
   return payload + "." + sign("sha256", Buffer.from(payload), { key: privateKey, dsaEncoding: "ieee-p1363" }).toString("base64url");
 }
-const server = spawn(process.execPath, ["node_modules/next/dist/bin/next", "start", "-H", "127.0.0.1", "-p", "18988"], {
+const server = spawn(process.execPath, ["node_modules/next/dist/bin/next", "start", "-H", "127.0.0.1", "-p", new URL(web).port], {
   cwd: dir + "/site", stdio: "inherit", env: {
     PATH: process.env.PATH, NEXT_TELEMETRY_DISABLED: "1",
     PRIVY_APP_ID: app, PRIVY_APP_SECRET: "test", L1_RPC_URL: url,
@@ -101,15 +125,21 @@ try {
   }, owner);
   await page.exposeFunction("bufferTestSession", () => session(stamp() + 300));
   let approvals = 0;
+  const closeDestination = () => baseStep("Close destination", [instruction(TOKEN_PROGRAM_ID, Uint8Array.of(9), [w(ata), w(owner), rs(owner)])], user);
+  let closeDuringApproval = false;
   await page.exposeFunction("bufferTestSign", async (bytes, address, chain) => {
     assert.equal(address, owner);
     assert.equal(chain, "solana:devnet");
     approvals++;
+    if (closeDuringApproval) {
+      closeDuringApproval = false;
+      await closeDestination();
+    }
     return [...await keyPairSigner(user).signTransaction(Uint8Array.from(bytes))];
   });
   const button = name => page.getByRole("button", { name, exact: typeof name === "string" });
   const signatures = new Set();
-  async function act(name) {
+  async function act(name, bank = er) {
     const before = approvals;
     await button(name).click();
     const row = page.locator(".activity li").first();
@@ -122,7 +152,7 @@ try {
     const signature = new URL(await row.locator("a").getAttribute("href")).pathname.split("/").at(-1);
     assert(!signatures.has(signature));
     signatures.add(signature);
-    assert.equal((await rpc.getSignatureStatuses([signature]).send()).value[0]?.err, null);
+    assert.equal((await bank.getSignatureStatuses([signature]).send()).value[0]?.err, null);
     console.log("PASS", name, signature);
   }
   await page.goto("/positions");
@@ -131,7 +161,7 @@ try {
   await transfer.fill("301");
   assert(await button("Open account and deposit").isDisabled());
   await transfer.fill("250");
-  await act("Open account and deposit");
+  await act("Open account and deposit", rpc);
   await button("Deposit USDC").waitFor();
   assert.equal(await balance(ata), 50n * USDC);
 
@@ -147,11 +177,11 @@ try {
   // refresh while the signed transaction confirms on the real ledger.
   await page.goto("/buy/sol");
   await page.getByLabel("Amount in USDC").fill("300");
-  const topUp = /^Deposit \$50\.00 from your wallet/;
+  const promptTopUp = /^Deposit \$50\.00 from your wallet/;
   await page.getByText(/Waiting for a fresh price/).first().waitFor();
-  assert.equal(await button(topUp).count(), 0);
+  assert.equal(await button(promptTopUp).count(), 0);
   await quote();
-  await button(topUp).waitFor();
+  await button(promptTopUp).waitFor();
   const hold = Promise.withResolvers();
   const delayed = async route => {
     const body = route.request().postDataJSON();
@@ -161,12 +191,12 @@ try {
   };
   await page.route(url + "/", delayed);
   try {
-    await act(topUp);
+    await act(promptTopUp, rpc);
     await page.getByText(/Deposit confirmed/).waitFor();
-    assert.equal(await button(topUp).count(), 0);
+    assert.equal(await button(promptTopUp).count(), 0);
     assert(await button("Buy SOL").isDisabled());
     assert.equal(await balance(ata), 0n);
-    assert.equal((await read(mine.receipt, decodeReceipt)).depositedTotal, deposit);
+    assert.equal((await read(mine.receipt, decodeReceipt, rpc)).depositedTotal, deposit);
   } finally {
     hold.resolve();
     await page.unroute(url + "/", delayed);
@@ -203,6 +233,9 @@ try {
     await page.goto("/buy/sol");
     await page.getByLabel("Amount in USDC").fill("100");
     await quote();
+    const maturity = page.locator("time[datetime]");
+    await maturity.waitFor();
+    assert.equal(await maturity.getAttribute("datetime"), new Date(expiry * 1000).toISOString());
     await act("Buy SOL");
     assert.equal((await position()).positions[0].state, C.POSITION_OPEN);
     assert.equal((await pool()).locked, 11_200_000n);
@@ -239,6 +272,8 @@ try {
     await page.goto("/positions");
     await advance(expiry - C.FIXING_WINDOW);
     await page.getByText(/settlement price is being sampled/).first().waitFor();
+    assert.equal(await page.getByText("Fixing in progress", { exact: true }).count(), 2);
+    assert.equal(await page.getByText("Expired", { exact: true }).count(), 0);
     assert.equal(await button(/^Exit now/).count(), 0);
     for (let i = 0; i < C.MIN_SAMPLES; i++) {
       const t = expiry - C.FIXING_WINDOW + (C.SAMPLE_SPACING + 2) * i + 1;
@@ -246,7 +281,7 @@ try {
       await step("Fixing", [price(t, 151n), p.sample({ slot: 0 })], reporter, [], () => {});
     }
     await advance(expiry + 1);
-    await page.getByText(/Expired. Settling/).first().waitFor();
+    await page.getByText(/Expired. Settlement is pending/).first().waitFor();
     await step("Finalize and settle", [p.finalize({ slot: 0 }), await p.settlePosition({ owner, index: 0 })]);
     const fixing = (await read(p.board, decodeBoard)).quotes[0];
     assert.equal(fixing.fixN, C.MIN_SAMPLES);
@@ -261,25 +296,48 @@ try {
     assert.equal((await pool()).escrow, 0n);
     console.log("PASS", fixing.fixN, "signed samples and settlement", payout.toString());
   }
-  await step("Checkpoint balances", [p.beginCheckpoint({ keeper: me }), await p.checkpointUser({ owner }), await p.checkpointUser({ owner: lp.address }), await p.finishCheckpoint({ keeper: me })]);
+  const checkpoint = [p.beginCheckpoint({ keeper: me }), await p.checkpointUser({ owner }), await p.checkpointUser({ owner: lp.address }), await p.finishCheckpoint({ keeper: me })];
+  if (rollup) {
+    for (const ix of checkpoint) await step("Commit checkpoint", [ix]);
+    await waitFor("checkpoint commit", async () => (await read(p.pdas.checkpoint, decodeCheckpoint, rpc)).completeId === 1n);
+    assert.equal((await read(mine.user, decodeUser, rpc)).ckptLimit, payout);
+  } else await step("Checkpoint balances", checkpoint);
   await page.goto("/positions");
   await page.getByRole("radio", { name: "Withdraw" }).click();
   await page.getByLabel("Withdraw to wallet in USDC").fill((Number(payout) / 1e6).toString());
+  // On MagicBlock the payout is automatic. Close the empty destination
+  // after the wallet precheck, before the request reaches the validator.
+  closeDuringApproval = rollup;
   await act("Withdraw USDC");
   assert.equal((await read(mine.ticket, decodeTicket)).requestedTotal, payout);
-  assert.equal(await balance(ata), 0n);
+  if (rollup) {
+    await waitFor("ticket commit", async () => (await read(mine.ticket, decodeTicket, rpc)).requestedTotal === payout);
+    assert.equal(await accountBytes(rpc, ata), null);
+    // No manual payout has been sent yet. Require an actual failed
+    // instruction on the receipt, in addition to the unchanged balance.
+    const failed = await waitFor("failed payout action", async () => {
+      const history = await rpc.getSignaturesForAddress(mine.receipt, { limit: 10, commitment: "confirmed" }).send();
+      for (const item of history) {
+        const tx = await fetchTx(rpc, item.signature);
+        if (tx?.meta?.logMessages?.some(line => line.startsWith(`Program ${p.program} failed`)))
+          return item.signature;
+      }
+    }, 30_000);
+    console.log("PASS committed withdrawal survived a failed Magic Action", failed);
+  } else {
+    assert.equal(await balance(ata), 0n);
+    await closeDestination();
+  }
   const pay = await p.payWithdrawal({ owner });
-  // A payout committed before the destination disappeared must remain claimable.
-  await step("Close destination", [instruction(TOKEN_PROGRAM_ID, Uint8Array.of(9), [w(ata), w(owner), rs(owner)])], user);
-  await assert.rejects(step("Pay missing destination", [pay], reporter), error => !!error.err?.InstructionError);
-  assert.equal((await read(mine.receipt, decodeReceipt)).paidTotal, 0n);
+  await assert.rejects(baseStep("Pay missing destination", [pay], reporter), error => !!error.err?.InstructionError);
+  assert.equal((await read(mine.receipt, decodeReceipt, rpc)).paidTotal, 0n);
   await page.getByText(/is still pending/).waitFor();
   assert.equal(await createTokenAccount(options, rpc, admin, owner, mint.address), ata);
-  await step("Pay withdrawal", [pay], lp);
-  await step("Retry from a different wallet", [pay], admin);
+  await baseStep("Pay withdrawal", [pay], lp);
+  await baseStep("Retry from a different wallet", [pay], admin);
   assert.equal(await balance(ata), payout);
   assert.equal(await balance(p.pdas.vault), seed + deposit - payout);
-  assert.equal((await read(mine.receipt, decodeReceipt)).paidTotal, payout);
+  assert.equal((await read(mine.receipt, decodeReceipt, rpc)).paidTotal, payout);
   assert.equal((await position()).cash, 0n);
   await page.reload();
   await page.getByText(mode === "settle" ? "$300.67" : "$300.00", { exact: true }).waitFor();

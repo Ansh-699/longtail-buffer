@@ -19,9 +19,16 @@ export function usePrivy() {
     ] } : null,
   };
 }
-export const useWallets = () => ({ wallets: typeof window === "undefined" ? [] : [{ address:window.bufferTestOwner }] });
+export const useWallets = () => ({
+  ready: typeof window !== "undefined",
+  wallets: typeof window === "undefined" ? [] : [
+    { address: window.bufferTestOwner, standardWallet: { isPrivyWallet: false } },
+    { address: window.bufferTestOwner, standardWallet: { isPrivyWallet: true } },
+  ],
+});
 export const useSignTransaction = () => ({
   async signTransaction({ transaction, wallet, chain }) {
+    if (!wallet.standardWallet.isPrivyWallet) throw new Error("An external wallet was selected.");
     const wire = await window.bufferTestSign([...transaction], wallet.address, chain);
     return { signedTransaction: Uint8Array.from(wire) };
   },

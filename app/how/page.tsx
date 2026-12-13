@@ -17,7 +17,7 @@ export default function How() {
           <li>The pool sets aside your largest possible gain at that moment. It cannot owe you more than it holds for you.</li>
           <li>You can ask to exit early. The pool fills at its estimate of the position&apos;s value if that meets your minimum.</li>
           <li>At 16:00 UTC on the last day the price is averaged over the final 30 minutes and the position settles into cash by itself.</li>
-          <li>Withdraw to your wallet. Money you deposited is paid at once. Gains, and a second withdrawal before the next checkpoint, are paid after that checkpoint. The target interval is one hour.</li>
+          <li>Withdraw to your wallet. Your first request can pay out as soon as Solana records it. Gains and repeat withdrawals can wait for the next checkpoint. The target interval is one hour.</li>
         </ol>
       </Card>
       <Card title="What can go wrong" wide>

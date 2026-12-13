@@ -242,7 +242,8 @@ if (listing.value) {
     },
     60_000,
   );
-  check("the quoter quoted it", !quote.timedOut, quote.value ? `caps ${quote.value.capBps.join(", ")} bps` : "");
+  // Persist timing only. Live market-derived caps stay on the ephemeral board.
+  check("the quoter quoted it", !quote.timedOut, `${quote.ms} ms`);
 }
 
 // ---- 6. Withdrawals. The keeper's first checkpoint (the provider's pool

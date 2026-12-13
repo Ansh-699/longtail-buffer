@@ -14,7 +14,7 @@ import { useActions, useBase, useNow, useRollup } from "@/features/buffer/use-bu
 const PHASE: Record<PositionView["phase"], string> = {
   open: "",
   fixing: "The settlement price is being sampled.",
-  settling: "Expired. Settling into cash shortly.",
+  settling: "Expired. Settlement is pending. If too few prices were sampled, the program can return your principal after 24 hours.",
   returned: "The settlement price could not be sampled. Your full amount is being returned.",
 };
 
@@ -91,7 +91,7 @@ function Live() {
               <h2>
                 {asset?.symbol ?? "Asset"} · ${usd(view.notional)}
               </h2>
-              <span className="muted">{view.phase === "open" ? `${view.daysLeft.toFixed(1)} days left` : "expired"}</span>
+              <span className="muted">{view.phase === "open" ? `${view.daysLeft.toFixed(1)} days left` : view.phase === "fixing" ? "Fixing in progress" : "Expired"}</span>
             </div>
             <div className="row">
               <span className="muted">Worth now, about</span>
@@ -113,9 +113,9 @@ function Live() {
                 {floor === null ? "Exit not available without a live price" : `Exit now for at least $${usd(floor)}`}
               </button>
             )}
-            {view.exitRequested && (
+            {view.phase === "open" && view.exitRequested && (
               <div className="row">
-                <span className="muted">Exit requested for at least ${usd(view.minOut)}. It fills within seconds if the pool agrees.</span>
+                <span className="muted">Exit requested for at least ${usd(view.minOut)}. The request can fill until the fixing window starts.</span>
                 <button className="quiet" disabled={!current || actions.busy} onClick={() => void actions.cancelExit(view.index)}>
                   Cancel
                 </button>
@@ -141,7 +141,7 @@ function Live() {
               Your wallet’s USDC account is missing or unavailable. Restore it before withdrawing.
               {pending > 0n && ` $${usd(pending)} is still pending. The keeper can retry payment once the account can receive USDC.`}
             </p>
-          ) : pending > 0n && <p className="muted">${usd(pending)} is on its way to your wallet. Gains are paid after the next checkpoint, at most an hour.</p>}
+          ) : pending > 0n && <p className="muted">${usd(pending)} is on its way to your wallet. Gains and repeat withdrawals can wait for the next checkpoint, which the keeper aims to run within an hour.</p>}
           {actions.syncingDeposit && <p role="status">Deposit confirmed. Waiting for the updated balance.</p>}
           {paused && <p role="alert">{deposit ? "Deposits" : "Withdrawals"} are paused.</p>}
           <label>

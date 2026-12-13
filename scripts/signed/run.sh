@@ -3,7 +3,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 mode=${1:-agave}
-case "$mode" in agave|settle) ;; *) echo 'Expected agave or settle' >&2; exit 2 ;; esac
+case "$mode" in agave|settle|rollup) ;; *) echo 'Expected agave, settle or rollup' >&2; exit 2 ;; esac
 mkdir -p target
 dir=$(mktemp -d "$PWD/target/signed.XXXXXXXX")
 cleanup() {
@@ -11,7 +11,13 @@ cleanup() {
   rm -rf "$dir"
 }
 trap cleanup EXIT
-bash scripts/signed/build.sh "$dir"
+bash scripts/signed/build.sh "$dir" "$mode"
+if [[ $mode == rollup ]]; then
+  id=$(solana-keygen pubkey "$dir/program.json")
+  LOCAL_ROLLUP_DIR="$dir/validators" ../rollup-kit/scripts/local-rollup.sh \
+    "$id=$dir/buffer.so@$dir/admin.json" -- node scripts/signed/browser.mjs "$dir" "$mode"
+  exit
+fi
 url=http://127.0.0.1:18999
 if curl --silent --max-time 1 "$url/health" >/dev/null; then echo 'Port 18999 in use' >&2; exit 1; fi
 if [[ $mode == settle ]]; then
