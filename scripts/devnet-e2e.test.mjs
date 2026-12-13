@@ -45,3 +45,9 @@ test("a missing commit fails explicitly instead of continuing after a fixed slee
   await assert.rejects(waitFor("the ticket", async () => null, 0), /Timed out waiting for the ticket/);
   assert.equal(await waitFor("the ticket", async () => 42n, 0), 42n);
 });
+
+test("the live rehearsal leaves pricing and exit execution to the daemon", () => {
+  const output = dryRun("devnet-live.mjs");
+  assert.match(output, /Deposit[\s\S]*LpDeposit[\s\S]*Buy[\s\S]*RequestExit[\s\S]*RequestWithdrawal[\s\S]*PayWithdrawal/);
+  assert.doesNotMatch(output, /PostPrice|PostQuotes|FillExit/);
+});

@@ -67,6 +67,7 @@ bash scripts/secret-scan.sh
 # Dry runs: print every instruction, read no key, need no network
 node scripts/init.mjs
 node scripts/devnet-e2e.mjs
+node scripts/devnet-live.mjs
 node scripts/local-e2e.mjs
 
 # The whole path on a local MagicBlock rollup (about 8.7 GB free, 14.4 GB for the fixing; one run at a time): docs/runbook.md
@@ -112,10 +113,13 @@ Run `pnpm test:quotes` from a clean checkout with dependencies installed and Chr
 | bufferd runs against the rollup | `scripts/local-keeper.mjs` on the local stack (11 Dec 2026), 15 of 15: the script only sets up and watches. bufferd's keeper topped the fee payer up from mainnet (250,000,000 lamports, in the rollup 754 ms after it started) and created the board; its reporter posted prices; after a pool deposit the keeper listed a 30-day SOL series and the quoter quoted it; the keeper checkpointed the provider; a user's first withdrawal was paid by its action, and the six requests after it, which wait for a checkpoint, were carried by the keeper's checkpoint and paid by its payout pass 19.3 s after the last of them (that keeper checkpointed on the next pass; re-run the same day with the five-minute floor, 15 of 15: the keeper's checkpoint came 300 s after the provider's and the waiting requests were paid 309.5 s after the last of them, with one top-up sent); `/status` showed the top-up and `/healthz` answered 200. CoinGecko's key was in the launcher's environment only  Round 5 (11 Dec 2026): 16 of 16 at f31c4dd, the keeper making the board at a nonce and the reporters finding it through the checkpoint account; a user who closed his USDC token account before asking for 50 USDC back cost the keeper no transaction in 326 s (before the fix: 32 failed `PayWithdrawal` transactions, 160,000 lamports) |
 | The kit's additions are used, not copied | `Data.i32`, `decodeRelayRequest` and `coSign` (the relayer now checks the owner's signature cryptographically; a forged signature is refused, mutation-checked), feed-kit's `market_chart`, `derivatives`, `MarketChart` and `DerivativeTicker`. The local copies are deleted |
 
-Written but not run, because it needs devnet, a key or a device:
+### Hosted devnet rehearsal · 13 December 2026
 
-* Anything on devnet or a rollup MagicBlock hosts. The runs above use MagicBlock's own software on one machine: devnet's commit fees (after any free allowance), its latencies, a rollup reset, what a dropped action leaves behind, and a crank across a whole day of fixings are not shown.
-* `bufferd run` against devnet or a hosted rollup. On the local rollup it ran the keeper, the reporter and the quoter (above); what it did not do there: schedule a crank, sample or finalise a fixing, settle positions, fill an exit request, survive a restart, and the hedger trades only its paper venue.
+[Program 8ceWva1v3vLf9c6xCVaRfggi8nHaqp277f7ZAnJttcwn](https://explorer.solana.com/address/8ceWva1v3vLf9c6xCVaRfggi8nHaqp277f7ZAnJttcwn?cluster=devnet) passed 134 deployment-specific checks. Its downloaded binary matched the tested build. On MagicBlock devnet-as, `bufferd` posted live CoinGecko data and quoted the SOL series. A fresh wallet [deposited 12,100 test tokens](https://explorer.solana.com/tx/2SHKjXNsa9VaogJiTjkvRAd7BygdCzQKhFc46H5a93kC8XnH1RUKfaZP54kG99iEhwwmrg5UAuWmTKQoWRdfiLxS?cluster=devnet), supplied 12,000 to the pool, bought 50 with a 10% buffer and exited early. The [payout](https://explorer.solana.com/tx/WX7AfzRi2YRYiadrshcguV35UcxdR12UDhK2VbW8wfb9nCLAZi7X9Ye753bZJDJMTZCq22E7zjJT3C9uzYdM5Zv?cluster=devnet) returned 98.925299 test tokens. A [retry](https://explorer.solana.com/tx/3Q6B2hzyHdH7D3mbgoZKoBRbYw82RgsV2VFfnoLgnRH3LyVQikhYdsbLtiH1ubDEoJYrxfqPGL38KK6W96GZyjHU?cluster=devnet) left that balance unchanged. The ephemeral board was absent on Solana before and after the trade. The daemon ran for this rehearsal only. The public website stays in practice mode.
+
+Still unverified
+
+* Hosted expiry sampling, settlement after 30 days, paid commits beyond the free allowance and a validator restart.
 * The funding interval: `/derivatives` reports a funding rate per interval of each venue and does not say how long the interval is. The quoter's drift assumes 8 hours (it is off unless `QUOTE_USE_FUNDING=1`, and the backtest priced without it).
 * Privy: the login, the embedded wallet signing without a prompt, the relayer's token check (written from the documented token format) and its lookup of the user's wallet.
 * A hosted browser connected to a funded devnet deployment. Both local browser commands generate fresh program IDs. The default program build still uses a placeholder.

@@ -9,7 +9,7 @@
 // --keypair must be the program's upgrade authority: InitConfig passes the
 // program's ProgramData account and the program accepts no other signer.
 //
-// Never run by anything in this repository. Not yet run against a cluster.
+// Use only with an explicit deployment. See docs/runbook.md.
 import { address } from "@solana/kit";
 import { topUp } from "rollup-kit-web";
 import { accountBytes, rpcFor, send } from "rollup-kit-web/scripts";

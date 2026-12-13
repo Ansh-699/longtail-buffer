@@ -68,6 +68,15 @@ Set `COINGECKO_PLAN=pro` and `CG_STREAM=1` in the service environment. Leave `PR
 
 Run `node scripts/devnet-e2e.mjs` offline first. For a funded rehearsal, use a dedicated devnet program with the daemon stopped. Follow the command at the top of that script with fresh keypairs and a test mint. Allow 32 minutes for the synthetic fixing. The default deposits 600 test USDC, leaves 200 in LP shares and checks the rest against the receipt and vault after payout retries. This run injects synthetic prices and must never touch a shared venue.
 
+### Live devnet prices
+
+Use a dedicated devnet program, a running `bufferd` and the default zero withdrawal fee. Set `BUFFER_PROGRAM_ID`, `BUFFER_MINT`, `L1_RPC_URL`, `ER_RPC_URL` and `VALIDATOR` to the initialized deployment. Use a fresh test wallet with 0.055 devnet SOL and 12,100 units of its six-decimal test mint. The script supplies 12,000 to the pool and leaves those shares invested. It waits for a live 10% SOL quote, buys 50, requests an early exit with a 95% minimum, and withdraws the cash balance. Allow seven minutes for a checkpoint. If interrupted, inspect the wallet's account and ticket before retrying. The script refuses a previously opened account.
+
+```sh
+node scripts/devnet-live.mjs
+node scripts/devnet-live.mjs --send --user /path/to/test-wallet.json
+```
+
 ## Stop everything
 
 The guardian can only add pause bits; the admin can clear them (`SetPause`).
