@@ -10,6 +10,12 @@ import { ActivityLog, Attribution, Card, Shell, cashOf } from "@/components/ui.t
 import { freshPoolMark, parseUsd, pct, usd } from "@/features/buffer/model.ts";
 import { useActions, useBase, useNow, useRollup } from "@/features/buffer/use-buffer.ts";
 
+function duration(seconds: number) {
+  if (seconds % 3600 === 0 && seconds) return `${seconds / 3600} hour${seconds === 3600 ? "" : "s"}`;
+  if (seconds % 60 === 0 && seconds) return `${seconds / 60} minute${seconds === 60 ? "" : "s"}`;
+  return `${seconds} second${seconds === 1 ? "" : "s"}`;
+}
+
 export default function Earn() {
   if (!configured()) return <PracticeAccount earn />;
   return <Live />;
@@ -42,9 +48,14 @@ function Live() {
   const delay = base?.config?.redeemDelayS ?? 0;
   const asked = user && user.lpRedeemShares > 0n ? Number(user.lpRedeemAt) + delay : null;
   // A request lapses REDEEM_WINDOW after it is ready; then it is as if none was made.
-  const lapsed = asked !== null && now >= asked + CONSTANTS.REDEEM_WINDOW;
+  const chainTime = rollup?.chainTime ?? null;
+  const lapsed = asked !== null && chainTime !== null && chainTime >= asked + CONSTANTS.REDEEM_WINDOW;
   const redeemAt = lapsed ? null : asked;
   const amount = parseUsd(deposit);
+  // Match shares_for in pool.rs before the owner signs.
+  const first = pool?.shares === 0n;
+  const noShares = amount !== null && amount > 0n && pool && nav &&
+    (first ? amount <= CONSTANTS.DEAD_SHARES : nav.nav === 0n || amount * pool.shares < nav.nav);
 
   return (
     <Shell cash={cash}>
@@ -83,7 +94,9 @@ function Live() {
             Add from your cash (${usd(cash ?? 0n)} available)
             <input inputMode="decimal" value={deposit} onChange={(event) => setDeposit(event.target.value)} placeholder="0.00" />
           </label>
-          <button disabled={!current || paused || !nav || amount === null || amount <= 0n || cash === null || amount > cash || actions.busy} onClick={() => amount !== null && void actions.lpDeposit(amount)}>
+          {first && <p className="muted">The first deposit leaves ${usd(CONSTANTS.DEAD_SHARES)} in the pool permanently. Only the remainder earns shares.</p>}
+          {noShares && <p role="alert">This deposit would receive no shares.</p>}
+          <button disabled={!current || paused || !nav || !!noShares || amount === null || amount <= 0n || cash === null || amount > cash || actions.busy} onClick={() => amount !== null && void actions.lpDeposit(amount)}>
             Add to the pool
           </button>
           {lapsed && <p className="muted">Your last request lapsed: it was not completed within a day of being ready.</p>}
@@ -97,15 +110,16 @@ function Live() {
               </button>
             </>
           )}
-          {redeemAt !== null && now < redeemAt && <p className="muted">Redemption requested. It can be completed in {Math.ceil((redeemAt - now) / 60)} minutes.</p>}
-          {redeemAt !== null && now >= redeemAt && (
+          {redeemAt !== null && chainTime === null && <p role="status">Waiting for the network clock to check your request.</p>}
+          {redeemAt !== null && chainTime !== null && chainTime < redeemAt && <p className="muted">You can redeem in {duration(redeemAt - chainTime)}.</p>}
+          {redeemAt !== null && chainTime !== null && chainTime >= redeemAt && (
             <button className="quiet" disabled={!current || paused || !liquid || actions.busy} onClick={() => void actions.lpRedeem()}>
               {liquid ? "Redeem $" + usd(redemption) : "Waiting for available capital"}
             </button>
           )}
           <p className="muted">
-            Taking money out has a delay of {Math.round(delay / 3600)} hours after you ask, then can be completed for a day, after which the request lapses and
-            you ask again. It is paid from the pool&apos;s free cash only, and waits while too much of the pool is set aside for open positions.
+            {base?.config && (delay ? `Redemptions open ${duration(delay)} after your request. ` : "Redemptions open immediately. ")}
+            You have one day to redeem from the pool’s available cash. If the request expires, you can submit another.
           </p>
           <Attribution />
           <ActivityLog log={actions.log} />

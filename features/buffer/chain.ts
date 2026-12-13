@@ -1,6 +1,6 @@
 /** Reads and writes: Solana for custody, the rollup for everything else. */
 import { address, createDefaultRpcTransport, createSolanaRpcFromTransport, isJsonRpcPayload, getAddressDecoder, type Address, type Instruction } from "@solana/kit";
-import { buildTransaction, confirmSignature, execute, fetchAccounts, TOKEN_PROGRAM_ID, tryDecode, type Executed, type SigningWallet } from "rollup-kit-web";
+import { buildTransaction, confirmSignature, execute, fetchAccounts, TOKEN_PROGRAM_ID, tryDecode, view, type Executed, type SigningWallet } from "rollup-kit-web";
 
 import * as buffer from "@/clients/buffer/src/index.ts";
 import { BUFFER_CONFIG, chain, configured } from "./config.ts";
@@ -72,8 +72,8 @@ export interface Rollup {
   pool: buffer.Pool | null;
   user: buffer.User | null;
   ticket: buffer.Ticket | null;
-  /** When this was read, unix seconds. */
-  at: number;
+  /** Clock::unix_timestamp from the same bank as the owner’s redemption request. */
+  chainTime: number | null;
 }
 
 export async function fetchRollup(owner: string | null): Promise<Rollup> {
@@ -83,9 +83,9 @@ export async function fetchRollup(owner: string | null): Promise<Rollup> {
   const keys: string[] = [p.pdas.checkpoint, p.board ?? p.pdas.checkpoint, p.pdas.series, p.pdas.pool];
   if (owner) {
     const user = await p.user(address(owner));
-    keys.push(user.user, user.ticket);
+    keys.push(user.user, user.ticket, "SysvarC1ock11111111111111111111111111111111");
   }
-  const [checkpoint, named, table, pool, user, ticket] = await fetchAccounts(er, keys);
+  const [checkpoint, named, table, pool, user, ticket, clock] = await fetchAccounts(er, keys);
   let board = named;
   const nonce = tryDecode(checkpoint, buffer.decodeCheckpoint)?.boardNonce;
   if (!nonce?.some((byte) => byte !== 0)) {
@@ -99,7 +99,7 @@ export async function fetchRollup(owner: string | null): Promise<Rollup> {
     pool: tryDecode(pool, buffer.decodePool),
     user: tryDecode(user, buffer.decodeUser),
     ticket: tryDecode(ticket, buffer.decodeTicket),
-    at: Math.floor(Date.now() / 1000),
+    chainTime: tryDecode(clock, bytes => Number(view(bytes, 40).i64(32))),
   };
 }
 

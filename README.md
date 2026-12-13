@@ -16,7 +16,7 @@ How it works includes a separate calculator for 7 and 30 days, three buffers, ad
 
 On a configured network, the Positions page opens the account on the first deposit, shows available wallet funds and pending withdrawals, and blocks paused or unaffordable transfers. For a devnet test mint only, set NEXT_PUBLIC_CLUSTER=devnet and NEXT_PUBLIC_ENABLE_FAUCET=1 with FAUCET_KEYPAIR_JSON on the server to enable the test-token button. Pool redemptions accept a percentage of the shares and show the expected payment before signing.
 
-The hosted app uses practice balances. Live deposits and trading are disabled there. The separate Privy setup supports email login. Embedded Solana wallet creation is off and the signed flow is unverified. The backtest supports only 30-day SOL at 10% and BTC at 5%, with a hedge. The hedger runs on paper. Do not use real funds.
+The hosted app uses practice balances. Live deposits and trading are disabled there. The separate Privy setup supports email login. Embedded Solana wallet creation is off. The [local signed browser check](docs/runbook.md#check-the-browser-and-on-chain-receipts) uses disposable wallets and a local identity issuer. Real Privy signing still needs verification. The backtest supports only 30-day SOL at 10% and BTC at 5%, with a hedge. The hedger runs on paper. Do not use real funds.
 
 [One-minute walkthrough](docs/buffer.mp4) · [English captions](docs/buffer.srt)
 
@@ -59,6 +59,8 @@ pnpm build                # Next.js production build
 pnpm start -p 3917 &      # then:
 node scripts/check-attribution.mjs http://127.0.0.1:3917
 pnpm test:browser          # Chrome with fixture quotes, no program or mint configured
+bash scripts/signed/run.sh # Chrome, Next.js relay and local Agave validator
+bash scripts/signed/run.sh settle  # Surfpool 1.7, expiry and fallback on a local clock
 bash scripts/check-bundle.sh
 bash scripts/secret-scan.sh
 
@@ -116,9 +118,7 @@ Written but not run, because it needs devnet, a key or a device:
 * `bufferd run` against devnet or a hosted rollup. On the local rollup it ran the keeper, the reporter and the quoter (above); what it did not do there: schedule a crank, sample or finalise a fixing, settle positions, fill an exit request, survive a restart, and the hedger trades only its paper venue.
 * The funding interval: `/derivatives` reports a funding rate per interval of each venue and does not say how long the interval is. The quoter's drift assumes 8 hours (it is off unless `QUOTE_USE_FUNDING=1`, and the backtest priced without it).
 * Privy: the login, the embedded wallet signing without a prompt, the relayer's token check (written from the documented token format) and its lookup of the user's wallet.
-* The app in a browser with a deployment behind it, the vinext build for Workers (not installed), and the scripts with `--send`.
-
-* A deployable program id: the program builds with a placeholder address nobody holds a key for.
+* A hosted browser connected to a funded devnet deployment. Both local browser commands generate fresh program IDs. The default program build still uses a placeholder.
 
 ## How CoinGecko API is used
 

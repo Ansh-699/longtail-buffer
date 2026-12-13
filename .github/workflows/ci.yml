@@ -75,3 +75,8 @@ jobs:
       - name: Check configured quotes, stale data and recovery against fixture RPC
         working-directory: buffer
         run: pnpm test:quotes
+
+      - name: Sign deposits, pool changes, exits and withdrawals in Chrome against Agave
+        working-directory: buffer
+        timeout-minutes: 10
+        run: bash scripts/signed/run.sh

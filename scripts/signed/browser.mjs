@@ -1,0 +1,252 @@
+// Chrome, the configured Next app and its relay, and the compiled Solana program.
+// Only the identity issuer, wallet bridge and market inputs are test doubles.
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { generateKeyPairSync, sign } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { setTimeout as wait } from "node:timers/promises";
+import { generateKeyPairSigner } from "@solana/kit";
+import { chromium } from "playwright";
+import { createMintInstructions, instruction, keyPairSigner, MINT_SIZE, rs, TOKEN_PROGRAM_ID, transferInstruction, w } from "rollup-kit-web";
+import { accountBytes, createTokenAccount, loadSigner, mintTo, rpcFor, send } from "rollup-kit-web/scripts";
+import { BufferProgram, CONSTANTS as C, decodeBoard, decodePool, decodeReceipt, decodeTicket, decodeUser, USDC } from "../../clients/buffer/src/index.ts";
+import { initBoard, waitFor } from "../common.mjs";
+
+const [, , dir, mode] = process.argv;
+const url = "http://127.0.0.1:18999", web = "http://127.0.0.1:18988";
+const rpc = rpcFor(url);
+const [admin, relay, mint, id] = await Promise.all(["admin", "relay", "mint", "program"].map(name => loadSigner(`${dir}/${name}.json`)));
+const p = await BufferProgram.at(id.address, mint.address);
+const [user, lp, reporter] = await Promise.all([1, 2, 3].map(() => generateKeyPairSigner()));
+const owner = user.address;
+const mine = await p.user(owner);
+const ata = await p.token(owner);
+const read = async (key, decode) => decode((await accountBytes(rpc, key)).data);
+const position = () => read(mine.user, decodeUser);
+const pool = () => read(p.pdas.pool, decodePool);
+const balance = async key => BigInt((await rpc.getTokenAccountBalance(key, { commitment: "confirmed" }).send()).value.amount);
+const options = { send: true };
+const step = (label, instructions, payer = admin, extra = [], log = console.log) => send(options, rpc, label, instructions, payer, extra, log);
+const me = admin.address;
+const settings = { protocolFeeBps: 10, exitSpreadBps: 50, utilMaxBps: 8000, withdrawFee: 0, redeemDelayS: 3 };
+const deposit = 300n * USDC, seed = 2_000n * USDC;
+const expiry = Math.floor(Date.now() / 86_400_000 + 30) * 86400 + 16 * 3600;
+const stamp = () => Math.floor(Date.now() / 1000) - 1;
+const price = (publishTime, amount = 150n) => p.postPrice({ reporter: reporter.address, asset: 0, price: amount * USDC, confidence: 0, publishTime, volBps: 8000, fwdBps: 0 });
+await step("Fund fresh signers", [user, lp, relay, reporter].map(key => transferInstruction(me, key.address, 1_000_000_000n)));
+const lamports = await rpc.getMinimumBalanceForRentExemption(BigInt(MINT_SIZE)).send();
+await step("Create test USDC", createMintInstructions({ payer: me, mint: mint.address, authority: me, decimals: 6, lamports }), admin, [mint]);
+await mintTo(options, rpc, admin, mint.address, owner, deposit);
+await mintTo(options, rpc, admin, mint.address, lp.address, seed);
+await step("Configure vault", [
+  p.initConfig({ admin: me, settings }),
+  p.setRoles({ admin: me, settings, newAdmin: me, guardian: me, reporters: [reporter.address, reporter.address], keeper: me, treasury: me }),
+  p.setAsset({ admin: me, asset: 0, enabled: 1, settleSource: 0, maxCapBps: 3000, maxSeriesNotional: 100_000n * USDC }),
+]);
+await step("Initialize pool and checkpoint", [await p.initSingletons({ admin: me })]);
+await initBoard(options, rpc, p, admin);
+await step("Open LP account", [await p.openAccount({ owner: lp.address, payer: lp.address }), await p.deposit({ owner: lp.address, amount: seed })], lp);
+await step("List 30-day SOL", [p.listSeries({ keeper: me, slot: 0, asset: 0, expiry, buyUntil: expiry - C.FIXING_WINDOW, maxCapBps: 3000, maxNotional: 10_000n * USDC })]);
+
+// A temporary issuer and its public verification key exist only for this run.
+const app = "local-buffer-signed-test";
+const { privateKey, publicKey } = generateKeyPairSync("ec", { namedCurve: "P-256" });
+const encode = o => Buffer.from(JSON.stringify(o)).toString("base64url");
+function session(exp) {
+  const claims = encode({ iss: "privy.io", sub: "did:privy:buffer-e2e", aud: app, exp });
+  const payload = encode({ alg: "ES256" }) + "." + claims;
+  return payload + "." + sign("sha256", Buffer.from(payload), { key: privateKey, dsaEncoding: "ieee-p1363" }).toString("base64url");
+}
+const server = spawn(process.execPath, ["node_modules/next/dist/bin/next", "start", "-H", "127.0.0.1", "-p", "18988"], {
+  cwd: dir + "/site", stdio: "inherit", env: {
+    PATH: process.env.PATH, NEXT_TELEMETRY_DISABLED: "1",
+    PRIVY_APP_ID: app, PRIVY_APP_SECRET: "test", L1_RPC_URL: url,
+    TEST_OWNER: owner, TEST_JWK: JSON.stringify(publicKey.export({ format: "jwk" })),
+    RELAYER_KEYPAIR_JSON: readFileSync(dir + "/relay.json", "utf8"),
+    NEXT_PUBLIC_BUFFER_PROGRAM_ID: p.program, NEXT_PUBLIC_BUFFER_MINT: p.mint, NEXT_PUBLIC_MAGICBLOCK_VALIDATOR: p.validator,
+  },
+});
+let browser, page;
+try {
+  await waitFor("relay startup", async () => {
+    assert.equal(server.exitCode, null);
+    const res = await fetch(web + "/api/relay").catch(() => null);
+    return res?.ok && (await res.json()).relayer === relay.address;
+  }, 15_000);
+  const expired = await fetch(web + "/api/relay", { method: "POST", headers: { authorization: "Bearer " + session(1) } });
+  assert.equal(expired.status, 401);
+  console.log("PASS expired session refused");
+  browser = await chromium.launch({ channel: "chrome" });
+  page = await browser.newPage({ baseURL: web });
+  page.setDefaultTimeout(15000);
+  const errors = [];
+  page.on("pageerror", e => errors.push(e.message));
+  // The chart is decorative. No external prices belong on this local ledger.
+  await page.route("**/api/chart/**", route => route.fulfill({ status: 503 }));
+  await page.addInitScript(owner => {
+    window.bufferTestOwner = owner;
+    if (location.pathname === "/earn") {
+      // A fast device clock must not enable redemption before the validator.
+      const now = Date.now;
+      Date.now = () => now() + 600_000;
+    }
+  }, owner);
+  await page.exposeFunction("bufferTestSession", () => session(stamp() + 300));
+  let approvals = 0;
+  await page.exposeFunction("bufferTestSign", async (bytes, address, chain) => {
+    assert.equal(address, owner);
+    assert.equal(chain, "solana:devnet");
+    approvals++;
+    return [...await keyPairSigner(user).signTransaction(Uint8Array.from(bytes))];
+  });
+  const button = name => page.getByRole("button", { name, exact: typeof name === "string" });
+  const signatures = new Set();
+  async function act(name) {
+    const before = approvals;
+    await button(name).click();
+    const row = page.locator(".activity li").first();
+    await page.waitForFunction(() => {
+      const latest = document.querySelector(".activity li");
+      return latest && latest.dataset.status !== "pending";
+    });
+    assert.equal(await row.getAttribute("data-status"), "ok", await row.innerText());
+    assert.equal(approvals, before + 1);
+    const signature = new URL(await row.locator("a").getAttribute("href")).pathname.split("/").at(-1);
+    assert(!signatures.has(signature));
+    signatures.add(signature);
+    assert.equal((await rpc.getSignatureStatuses([signature]).send()).value[0]?.err, null);
+    console.log("PASS", name, signature);
+  }
+  await page.goto("/positions");
+  await button("Sign in").click();
+  const transfer = page.getByLabel("Deposit from wallet in USDC");
+  await transfer.fill("301");
+  assert(await button("Open account and deposit").isDisabled());
+  await transfer.fill("250");
+  await act("Open account and deposit");
+  await button("Deposit USDC").waitFor();
+  await transfer.fill("50");
+  await act("Deposit USDC");
+  assert.equal(await balance(ata), 0n);
+  assert.equal((await read(mine.receipt, decodeReceipt)).depositedTotal, deposit);
+
+  await page.goto("/earn");
+  const add = page.getByLabel(/Add from your cash/);
+  await page.getByText(/The first deposit leaves/).waitFor();
+  await add.fill("1");
+  await page.getByText("This deposit would receive no shares.").waitFor();
+  assert(await button("Add to the pool").isDisabled());
+  await add.fill("100");
+  await step("Seed pool", [await p.lpDeposit({ owner: lp.address, amount: seed })], lp);
+  await page.getByText(/The first deposit leaves/).waitFor({ state: "detached" });
+  await act("Add to the pool");
+  assert.equal((await position()).lpShares, 100n * USDC);
+  await act(/^Request redemption/);
+  assert.equal((await position()).lpRedeemShares, 100n * USDC);
+  await page.getByText(/You can redeem in/).waitFor();
+  await act(/^Redeem \$/);
+  assert.equal((await position()).lpShares, 0n);
+  assert.equal((await position()).cash, deposit);
+
+  async function quote() {
+    const last = (await read(p.board, decodeBoard)).assets[0].publishTime;
+    while (BigInt(stamp()) <= last) await wait(100);
+    await step("Publish test price and cap", [price(stamp()), p.postQuotes({ reporter: reporter.address, quotes: [{ slot: 0, caps: [0, 1120, 0] }] })], reporter);
+  }
+  async function buy() {
+    await page.goto("/buy/sol");
+    await page.getByLabel("Amount in USDC").fill("100");
+    await quote();
+    await act("Buy SOL");
+    assert.equal((await position()).positions[0].state, C.POSITION_OPEN);
+    assert.equal((await pool()).locked, 11_200_000n);
+    assert.equal((await pool()).escrow, 100n * USDC);
+  }
+  await buy();
+  await page.goto("/positions");
+  await act(/^Exit now/);
+  assert.equal((await position()).positions[0].state, C.POSITION_EXIT_REQUESTED);
+  await act("Cancel");
+  assert.equal((await position()).positions[0].state, C.POSITION_OPEN);
+  await quote();
+  await act(/^Exit now/);
+  await step("Fill exit", [await p.fillExit({ reporter: reporter.address, owner, index: 0, value: 100n * USDC })], reporter);
+  assert.equal((await position()).cash, deposit);
+  assert.equal((await pool()).locked, 0n);
+
+  let payout = deposit;
+  if (mode === "settle") {
+    await buy();
+    // The second asset loses its feed entirely. Only the 24-hour fallback may return principal.
+    await step("List BTC", [
+      p.setAsset({ admin: me, asset: 1, enabled: 1, settleSource: 0, maxCapBps: 3000, maxSeriesNotional: 100_000n * USDC }),
+      p.listSeries({ keeper: me, slot: 1, asset: 1, expiry, buyUntil: expiry - C.FIXING_WINDOW, maxCapBps: 3000, maxNotional: 10_000n * USDC }),
+    ]);
+    await page.goto("/buy/btc");
+    await page.getByLabel("Amount in USDC").fill("100");
+    await step("Publish BTC test quote", [
+      p.postPrice({ reporter: reporter.address, asset: 1, price: 80_000n * USDC, confidence: 0, publishTime: stamp(), volBps: 6000, fwdBps: 0 }),
+      p.postQuotes({ reporter: reporter.address, quotes: [{ slot: 1, caps: [800, 0, 0] }] }),
+    ], reporter);
+    await act("Buy BTC");
+    assert.equal((await position()).positions[1].bufferBps, 500);
+    async function advance(seconds) {
+      const data = await (await fetch(url, {
+        method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "surfnet_timeTravel", params: [{ absoluteTimestamp: seconds * 1000 }] }),
+      })).json();
+      assert(data.result, JSON.stringify(data.error));
+    }
+    for (let i = 0; i < C.MIN_SAMPLES; i++) {
+      const t = expiry - C.FIXING_WINDOW + (C.SAMPLE_SPACING + 2) * i + 1;
+      await advance(t);
+      await step("Fixing", [price(t, 151n), p.sample({ slot: 0 })], reporter, [], () => {});
+    }
+    await advance(expiry + 1);
+    await step("Finalize and settle", [p.finalize({ slot: 0 }), await p.settlePosition({ owner, index: 0 })]);
+    const fixing = (await read(p.board, decodeBoard)).quotes[0];
+    assert.equal(fixing.fixN, C.MIN_SAMPLES);
+    assert.equal(fixing.settlePrice, 151n * USDC);
+    payout += 100n * USDC / 150n;
+    assert.equal((await position()).cash, payout - 100n * USDC);
+    await assert.rejects(step("Reject missing BTC fixing", [p.finalize({ slot: 1 })]), { code: 0x7017 });
+    assert.equal((await pool()).escrow, 100n * USDC);
+    await advance(expiry + C.FALLBACK_AFTER + 1);
+    await step("Refund BTC after fallback", [p.finalize({ slot: 1 }), await p.settlePosition({ owner, index: 1 })]);
+    assert.equal((await position()).cash, payout);
+    assert.equal((await pool()).escrow, 0n);
+    console.log("PASS", fixing.fixN, "signed samples and settlement", payout.toString());
+  }
+  await step("Checkpoint balances", [p.beginCheckpoint({ keeper: me }), await p.checkpointUser({ owner }), await p.checkpointUser({ owner: lp.address }), await p.finishCheckpoint({ keeper: me })]);
+  await page.goto("/positions");
+  await page.getByRole("radio", { name: "Withdraw" }).click();
+  await page.getByLabel("Withdraw to wallet in USDC").fill((Number(payout) / 1e6).toString());
+  await act("Withdraw USDC");
+  assert.equal((await read(mine.ticket, decodeTicket)).requestedTotal, payout);
+  assert.equal(await balance(ata), 0n);
+  const pay = await p.payWithdrawal({ owner });
+  // A payout committed before the destination disappeared must remain claimable.
+  await step("Close destination", [instruction(TOKEN_PROGRAM_ID, Uint8Array.of(9), [w(ata), w(owner), rs(owner)])], user);
+  await assert.rejects(step("Pay missing destination", [pay], reporter), error => !!error.err?.InstructionError);
+  assert.equal((await read(mine.receipt, decodeReceipt)).paidTotal, 0n);
+  await page.getByText(/is still pending/).waitFor();
+  assert.equal(await createTokenAccount(options, rpc, admin, owner, mint.address), ata);
+  await step("Pay withdrawal", [pay], lp);
+  await step("Retry from a different wallet", [pay], admin);
+  assert.equal(await balance(ata), payout);
+  assert.equal(await balance(p.pdas.vault), seed + deposit - payout);
+  assert.equal((await read(mine.receipt, decodeReceipt)).paidTotal, payout);
+  assert.equal((await position()).cash, 0n);
+  await page.reload();
+  await page.getByText(mode === "settle" ? "$300.67" : "$300.00", { exact: true }).waitFor();
+  await button("Sign out").click();
+  await button("Sign in").waitFor();
+  assert.deepEqual(errors, []);
+  console.log("PASS", mode, approvals, "browser signatures, wallet and vault conserved exactly");
+} catch (e) {
+  console.error(await page?.locator("body").innerText({ timeout: 2000 }).catch(() => ""));
+  throw e;
+} finally {
+  await browser?.close();
+  server.kill();
+}

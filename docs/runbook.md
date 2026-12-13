@@ -1,6 +1,23 @@
 # Buffer: runbook
 
-For whoever runs `bufferd` and holds the admin and guardian keys. Nothing here has been exercised on a cluster yet; the cases come from the program's tests.
+Use disposable wallets and test assets. The public site uses practice balances. Run the signed flow on a separate local ledger.
+
+## Check the browser and on-chain receipts
+
+After the README setup, install Chrome and keep ports 18988, 18998, 18999, 19000, 19090 and 19100–19200 free. Run these commands one at a time.
+
+```sh
+bash scripts/signed/run.sh
+bash scripts/signed/run.sh settle   # also requires Surfpool 1.7
+```
+
+Both commands create temporary wallets and a test mint, compile the real program and start a disposable production build of Next.js. Chrome uses a local ES256 issuer in place of Privy and signs with a fresh Ed25519 key through Playwright. The relay verifies the token and the signature, co-signs the deposit and submits the transaction. The build substitutions are confined to a temporary copy under `target/`. The tests use deterministic prices and never load service credentials into the server.
+
+The first command runs Agave. It checks two deposits, protection against a deposit that would mint no shares, an LP redemption with a fast browser clock, a SOL purchase, early exit cancellation and fulfillment, checkpointing, a withdrawal with a missing destination, restoration and a second payout attempt. Every successful browser action must have its own confirmed transaction. The wallet, vault, withdrawal ticket and payment receipt must agree to the atom.
+
+The second command runs the same journey on an offline Surfpool ledger. It advances the validator clock through a 30-day term, submits 108 signed samples for SOL, withholds BTC samples, checks the refusal at expiry and confirms the BTC principal refund after 24 more hours. It uses the same program limits as Agave.
+
+For real market input and automated posting, run the separate `local-keeper.mjs` check below. Live Privy login and signing still require a configured app and embedded wallet.
 
 ## Rehearse on a local rollup first
 
