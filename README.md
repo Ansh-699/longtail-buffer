@@ -52,7 +52,7 @@ The test USDC mint is `9NoBAm4WJ5zhJ4BYGXD9L3PuNmJh12Uqzwm2A5UZr129`. On 14 Dec 
 | Release account | rollup | the wallet | the empty account leaves the rollup | [3ZBDfR1r…](https://explorer.solana.com/tx/3ZBDfR1rdcXrWc8b95Mn8nLLYkyoujzHQhYmGbZ88ghQLrecnURMXFHYTLgucUMzL5T2Q1ee6p7pgKo2uQgJ15FS?cluster=custom&customUrl=https%3A%2F%2Fdevnet-as.magicblock.app) (rollup transaction) |
 | Close account | Solana | the wallet; the relayer pays | the three accounts' 2,760,400 lamports of rent back to the relayer, less a 10,000 fee | [3Jfo8ezD…](https://explorer.solana.com/tx/3Jfo8ezD8W2iTYzJtf4g8MSGpEVAm7AjRdqFQ4FyNqcdRw7Y6JXCCtbwie4Wu9dDHVsBrHZSzQutCH686TvnM7AT?cluster=devnet) |
 
-**Run 2: a persistent test wallet.** Wallet `6rv3ZFYavNpxBs3GV3ryR2ZT3UL6dzFLhDMrdRfQ5mkw`, also holding 0 SOL. 10:38:16 to 10:38:46 UTC. Result: every step up to the withdrawal passed. Closing this account was still waiting for the next checkpoint when this was written. The service's schedule put that checkpoint no earlier than 15:29:19 UTC on 14 Dec.
+**Run 2: a persistent test wallet.** Wallet `6rv3ZFYavNpxBs3GV3ryR2ZT3UL6dzFLhDMrdRfQ5mkw`, also holding 0 SOL. 10:38:16 to 10:38:46 UTC. Result: every step up to the withdrawal passed in that run. The account had bought, so it could be closed only after the next checkpoint. The service ran that checkpoint at 15:29:23 UTC, and a second run of the same script closed the account at 15:33 UTC: PASS.
 
 | Step | Layer | Signed by | Result | Transaction |
 | --- | --- | --- | --- | --- |
@@ -63,7 +63,8 @@ The test USDC mint is `9NoBAm4WJ5zhJ4BYGXD9L3PuNmJh12Uqzwm2A5UZr129`. On 14 Dec 
 | Exit filled | rollup | the service's reporter key | paid 19.575513 USDC | [55zRZHp8…](https://explorer.solana.com/tx/55zRZHp8aYSkzhgeGbowiNrXjFfXoxSjU8vp3JZbzRT3cD94cYA4R4oyAmpRgygZANsee1aWukQvPzVtaLgfro9T?cluster=custom&customUrl=https%3A%2F%2Fdevnet-as.magicblock.app) (rollup transaction) |
 | Request withdrawal of 199.575513 | rollup | the wallet | fee 0 | [2BxzWVUn…](https://explorer.solana.com/tx/2BxzWVUn6PRoZwDG7NXK3epWCm7MLhVktQkP5AxLSiqfXABE6eXHx4YkFTutZa3zKkbMbzVaUBVkQUXsi3hWe6pR?cluster=custom&customUrl=https%3A%2F%2Fdevnet-as.magicblock.app) (rollup transaction) |
 | Withdrawal paid | Solana | the rollup's validator, as the request's post-commit action | 199.575513 test USDC in the wallet, which then held 999.575513 | [3HLosSrg…](https://explorer.solana.com/tx/3HLosSrgtKH6sqYmiRMxdPgtroDsz9me9NhFiMNAkDgvYhYUDj2PGPtRGvEnEcXnV42fMSgYsGNyMZjwSCejbX7e?cluster=devnet) |
-| Close account | | | waiting for the next checkpoint when this was written | |
+| Release account (second run, 15:33 UTC) | rollup | the wallet | the account leaves the rollup | [3VQKLxEZ…](https://explorer.solana.com/tx/3VQKLxEZqCb5pNFdA4e3Gj7vfNp3CdmtZ77HVYnEkPnmbjWpEytvh4Gf4ndajvaRshVAxbcKxV6Ryr96GUFMaYB6?cluster=custom&customUrl=https%3A%2F%2Fdevnet-as.magicblock.app) |
+| Close account (second run) | Solana | the wallet; the relayer pays | the three accounts' rent, 2,760,400 lamports, back with the relayer less the 10,000 fee | [4setvLEq…](https://explorer.solana.com/tx/4setvLEqJynaHWgxH2fXJKjDBi83DHrpPL8WcyHLNqPGgEETCYGmgZUYJWE8eCFQjvawb3GZZfFWPWb5LQYuaoGb?cluster=devnet) |
 
 The exit paid 19.58 for a position bought three seconds earlier for 20. That is how an early exit is priced. The service fills it at its model's value of the position less the 0.5% exit spread, and the model values a new position below its price because the quoted cap is below the fair one. At 10:55 UTC the service quoted 8.7% for that series against a fair cap of 14.4%.
 
@@ -79,7 +80,6 @@ A funded rehearsal ran `scripts/devnet-live.mjs` against the same program with `
 
 * **A real wallet extension.** Phantom, Solflare and Backpack have not been tried by a person. What has run: script wallets through the site's endpoints (above), and a stand-in Wallet Standard wallet in headless Chrome against a local ledger (`scripts/signed/run.sh`). A wallet may warn about a rollup transaction, because it checks it against Solana, where the account is delegated. Whether any of the three does is not known.
 * **A position held to expiry on devnet.** No series has reached its fixing yet. The first fixing window opens on 11 Jan 2027 at 15:30 UTC, for the two series listed on 13 Dec, which hold no positions. The first series a visitor could have bought on this site fixes on 12 Jan 2027 from 15:30 UTC. Sampling, `Finalize` and `SettlePosition` have run only on local ledgers and a local rollup.
-* **Closing an account that traded.** Run 2's close was pending when this was written.
 * **Pool redemptions on devnet.** `LpDeposit` ran on devnet on 13 Dec. `LpRequestRedeem` and `LpRedeem` have run only locally.
 * **A paid commit.** The checkpoint `bufferd` ran on devnet on 14 Dec at 09:29 UTC cost the fee account nothing. MagicBlock's plan charges 0.001 SOL a commit after 25 free ones per account. No commit of this deployment has been charged that yet, so the price is unconfirmed.
 * **A rollup restart or reset on devnet.**
