@@ -29,7 +29,7 @@ Limits a visitor can meet, all per UTC day: 30 new accounts, 40 faucet grants, 1
 | --- | --- |
 | ![Earn page with the pool's value and what a provider is exposed to](docs/screenshots/earn.png) | ![Status page with the price board, the listed series, the pool and the service](docs/screenshots/status.png) |
 
-Captured on 14 Dec 2026 at 17:16 UTC with headless Chrome, 1280 px wide, no wallet connected, by `node scripts/screenshots.mjs`. They show this commit's pages, served on one machine before the commit was deployed. The pages read the prices, caps, series and pool from Solana devnet and the rollup themselves, and their requests to `/api/service`, `/api/chart` and `/api/relay` were answered by https://buffer.ansht.in, so every figure is the live deployment's at that minute. Run the script with no arguments to retake them from the live site.
+Captured from the live site, https://buffer.ansht.in, on 14 Dec 2026 at 18:03 UTC with headless Chrome, 1280 px wide, no wallet connected, by `node scripts/screenshots.mjs`. The pages read the prices, caps, series and pool from Solana devnet and the rollup themselves.
 
 ## What is running
 
@@ -50,8 +50,6 @@ Read from the live system on 14 Dec 2026, with public requests only:
 * 16:46 UTC, the program's config on devnet: exit spread 0.5%, protocol fee 0.1% (paid by the pool), withdrawal fee 0, redeem delay 120 seconds.
 * 16:46 UTC, balances: the relayer `D6DGfBYd…FEogv` held 128,522,640 lamports. The faucet `95xiSd95…jW4P` held 47,721,575 lamports and 97,000 test USDC.
 * 17:00 UTC: the second close of the day, at 15:33:18 UTC, returned 2,750,400 lamports to the relayer (2,760,400 of rent less a 10,000 fee).
-
-**NOT YET DEPLOYED, remove this paragraph after the Worker is redeployed from this commit.** The README above and below describes this commit. Until the redeploy the live Worker differs in these ways: it allows 5 new accounts and 10 faucet grants a day and does not show how many are left; every page credits GeckoTerminal; How it works says "You pay no fee or premium"; test-token balances carry a dollar sign and the Buy page says "Protected to -10%"; an unknown address, `/buy/sol` and `/buy` answer an empty 404; there is no icon. The relayer and the faucet also need the top-up worked out in [`deploy/cloudflare/README.md`](deploy/cloudflare/README.md) before the new limits can be met.
 
 ## The journey on devnet, 14 Dec 2026
 
@@ -86,7 +84,7 @@ The exit paid 19.58 for a position bought three seconds earlier for 20. That is 
 
 A rollup link opens Solana Explorer pointed at the rollup's RPC, the way the site and the script link it. Explorer first asks "Connect to an unknown RPC server?" and names `devnet-as.magicblock.app`. That is MagicBlock's public devnet rollup endpoint. Press Connect and the transaction loads. The devnet links need no such step. [`docs/cost.md`](docs/cost.md) has what each transaction cost.
 
-The same day at 11:00 UTC, `node deploy/cloudflare/verify.mjs https://buffer.ansht.in` passed its 63 read-only checks of the pages, the routes, the service and the relayer.
+The same day at 18:03 UTC, after the Worker was redeployed from this README's commit, `node deploy/cloudflare/verify.mjs https://buffer.ansht.in` passed its 87 read-only checks of the pages, the routes, the service and the relayer.
 
 ### Earlier on devnet, 13 Dec 2026
 
