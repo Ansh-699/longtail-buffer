@@ -5,11 +5,11 @@ import { usePathname } from "next/navigation";
 
 import { cashDue } from "@/clients/buffer/src/index.ts";
 import { useAccount } from "@/components/app-providers.tsx";
-import { DOWN_NOTICE, PAUSED_NOTICE, useService } from "@/components/service-provider.tsx";
-import { NETWORK_NOTICE, explorerTx } from "@/features/buffer/config.ts";
-import { usd } from "@/features/buffer/model.ts";
+import { DOWN_NOTICE, PAUSED_NOTICE, useOnchain, useService } from "@/components/service-provider.tsx";
+import { NETWORK_NOTICE, WALLET_NEEDS, explorerTx } from "@/features/buffer/config.ts";
+import { sponsoredLine, tokens } from "@/features/buffer/model.ts";
 import type { Base, Rollup } from "@/features/buffer/chain.ts";
-import type { Activity } from "@/features/buffer/use-buffer.ts";
+import { useSponsor, type Activity } from "@/features/buffer/use-buffer.ts";
 
 const NAV = [
   ["/", "Buy"],
@@ -58,7 +58,7 @@ export function Shell({ children, cash }: { children: React.ReactNode; cash?: bi
         <div className="who">
           {account.authenticated ? (
             <>
-              {cash !== null && cash !== undefined && <span className="num">${usd(cash)}</span>}
+              {cash !== null && cash !== undefined && <span className="num cash">{tokens(cash)}</span>}
               {account.address && <span className="pill num" title={account.address}>{shortAddress(account.address)}</span>}
               <button className="quiet" onClick={() => void account.logout()} title={account.label ?? undefined}>
                 Disconnect
@@ -103,13 +103,16 @@ export const GECKOTERMINAL_URL = "https://www.geckoterminal.com";
 
 /**
  * Where the market data comes from, on every page (in the footer) and on
- * every card or chart that shows it. Prices can come from CoinGecko's
- * onchain (GeckoTerminal) endpoints when the service cross-checks them, so
- * both lines are shown unless `onchain` is false.
+ * every card or chart that shows it: CoinGecko's API. GeckoTerminal is
+ * credited beside it only while the service reports an on-chain price,
+ * which it reads from CoinGecko's on-chain endpoints when `ONCHAIN_TOKEN_*`
+ * is set. The hosted service sets none, so the hosted pages show no
+ * GeckoTerminal data and do not credit it.
  * `features/buffer/attribution.test.ts` fails if a page that shows the data
- * lacks it.
+ * lacks the CoinGecko line.
  */
-export function Attribution({ onchain = true }: { onchain?: boolean }) {
+export function Attribution() {
+  const onchain = useOnchain();
   return (
     <p className="attribution">
       <a href={COINGECKO_API_URL} target="_blank" rel="noreferrer">
@@ -123,6 +126,23 @@ export function Attribution({ onchain = true }: { onchain?: boolean }) {
           </a>
         </>
       )}
+    </p>
+  );
+}
+
+/**
+ * What a visitor needs and how many sponsored accounts are left today, said
+ * on the page before "Connect wallet" is pressed and before anything is
+ * signed. Nothing is shown to a connected wallet.
+ */
+export function Needs() {
+  const account = useAccount();
+  const left = sponsoredLine(useSponsor()?.opensLeftToday);
+  if (account.authenticated) return null;
+  return (
+    <p className="needs">
+      {WALLET_NEEDS}
+      {left && ` ${left}`}
     </p>
   );
 }

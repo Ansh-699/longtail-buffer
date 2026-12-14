@@ -1,6 +1,8 @@
 // Fetches every page of a running app and fails unless each one carries the
-// CoinGecko and GeckoTerminal attribution, linked, and the devnet notice,
-// in the HTML it serves. Also checks that the API routes answer as designed
+// CoinGecko attribution, linked, and the devnet notice, in the HTML it
+// serves. GeckoTerminal is credited only while the service reports an
+// on-chain price, which a page learns after it loads: the served HTML must
+// not carry that credit. Also checks that the API routes answer as designed
 // without keys. The build must name a program and a mint (any public
 // devnet values): a build that names none renders one notice and no page.
 //
@@ -11,10 +13,7 @@
 const base = (process.argv[2] ?? "http://127.0.0.1:3917").replace(/\/$/, "");
 const PAGES = ["/", "/buy/SOL", "/buy/BTC", "/positions", "/earn", "/how", "/status"];
 const NOTICE = "Solana devnet · test tokens with no value";
-const NEEDED = [
-  ['href="https://www.coingecko.com/en/api"', "Data by CoinGecko API"],
-  ['href="https://www.geckoterminal.com"', "On-chain data provided by GeckoTerminal"],
-];
+const NEEDED = [['href="https://www.coingecko.com/en/api"', "Data by CoinGecko API"]];
 
 let failed = 0;
 const report = (ok, what) => {
@@ -31,7 +30,9 @@ for (const page of PAGES) {
     const linked = new RegExp(`<a[^>]*${href.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&")}[^>]*>${text}</a>`).test(html);
     report(linked, `${page} links "${text}"`);
   }
+  report(!/GeckoTerminal|geckoterminal\.com/.test(html), `${page} does not credit GeckoTerminal for data it does not show`);
   report(html.includes(NOTICE), `${page} says "${NOTICE}"`);
+  report(!/no fee or premium/i.test(html), `${page} does not say "no fee or premium"`);
   report(!/practice/i.test(html), `${page} does not mention a practice mode`);
 }
 

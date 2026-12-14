@@ -30,7 +30,7 @@
 //
 // Without --send it prints the setup's instructions and exits. Run on 11 Dec
 // 2026: 15 of 15 (README, docs/cost.md); in round 5, with the user who
-// closed his token account, 16 of 16 at f31c4dd (15 of 16 before the
+// closed his token account, 16 of 16 after round 5 (15 of 16 before the
 // keeper's fix: 32 failed PayWithdrawal transactions in 326 s).
 import { spawn } from "node:child_process";
 import { getRandomValues } from "node:crypto";

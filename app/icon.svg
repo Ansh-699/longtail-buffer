@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 36 38">
+  <defs>
+    <linearGradient id="jade" x1="0" x2=".95" y1="0" y2=".5"><stop stop-color="#82ead0"/><stop offset="1" stop-color="#10b298"/></linearGradient>
+    <path id="slab" d="M3 8Q1 9.2 3 10.5L16 17Q18 18 20 17L33 10.5Q35 9.2 33 8L20 1.5Q18 .5 16 1.5Z"/>
+  </defs>
+  <use href="#slab" y="17" fill="#083a39"/>
+  <use href="#slab" y="9" fill="#08796c"/>
+  <use href="#slab" y="1" fill="url(#jade)"/>
+</svg>

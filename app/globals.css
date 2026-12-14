@@ -321,3 +321,9 @@ h1.asset svg { width:.96em; height:.96em }
 .walletDialog { width:min(92vw,25rem); padding:0; border:0; border-radius:1.5rem; background:transparent; color:inherit }
 .walletDialog::backdrop { background:#092d2e73 }
 .walletDialog .card { gap:.75rem }
+.needs,.intro .needs { color:var(--muted); font-size:.87rem; line-height:1.55; max-width:38rem }
+.heroIntro .needs { margin-top:.9rem; font-size:.84rem; line-height:1.55; max-width:28rem }
+.unit { white-space:nowrap }
+.comparison strong .unit { font-size:.5em; font-weight:650; letter-spacing:0 }
+.who { flex-wrap:wrap; justify-content:flex-end }
+.who .cash { font-size:.86rem; white-space:nowrap }

@@ -163,15 +163,24 @@ export function sendRollup(wallet: SigningWallet, instructions: readonly Instruc
 
 const toBase64 = (bytes: Uint8Array) => btoa(Array.from(bytes, (b) => String.fromCharCode(b)).join(""));
 
+/** What `GET /api/relay` answers: who pays, and how many new accounts it will still pay for this UTC day. */
+export interface Sponsor {
+  relayer: Address;
+  opensLeftToday: number | null;
+}
+
 let relayerCache: Address | null = null;
-/** The relayer's address: it pays the fee and the rent of the Solana transactions it accepts. */
-export async function relayer(): Promise<Address> {
-  if (relayerCache) return relayerCache;
+/** Asks the relayer who it is and what is left of the day. A read: nothing is signed or spent. */
+export async function sponsor(): Promise<Sponsor> {
   const response = await fetch("/api/relay");
   if (!response.ok) throw new Error("The relayer is not available.");
-  relayerCache = address(((await response.json()) as { relayer: string }).relayer);
-  return relayerCache;
+  const body = (await response.json()) as { relayer: string; opensLeftToday?: unknown };
+  relayerCache = address(body.relayer);
+  return { relayer: relayerCache, opensLeftToday: typeof body.opensLeftToday === "number" ? body.opensLeftToday : null };
 }
+
+/** The relayer's address: it pays the fee and the rent of the Solana transactions it accepts. */
+export const relayer = async (): Promise<Address> => relayerCache ?? (await sponsor()).relayer;
 
 /**
  * Sends Solana instructions through the relayer: the wallet signs a

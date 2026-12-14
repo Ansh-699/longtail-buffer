@@ -18,6 +18,13 @@ let stall = false;
 let service = "ok";
 // Whether ReleaseAccount has handed the viewer's account back to Solana.
 let released = false;
+// What GET /api/relay says is left of the day's sponsored accounts.
+let opensLeft = 5;
+// Whether the service reports an on-chain (GeckoTerminal) price. The hosted one does not.
+let onchain = false;
+const NEEDS = "To try it you need a Solana wallet extension (Phantom, Solflare or Backpack) set to devnet. The wallet needs no SOL. Test USDC comes from the faucet on the Positions page.";
+const NONE_LEFT = "No sponsored accounts are left today. The count resets at 00:00 UTC. Until then you can still read every page and use the payout calculator. Accounts that are already open are not affected.";
+const GECKOTERMINAL = "On-chain data provided by GeckoTerminal";
 const DELEGATION_PROGRAM = "DELeGGvXpWV2fqJUhqcF5ZSYMS4JTLjteaAMARRSaeSh";
 const TOKEN_PROGRAM = "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA";
 const owner = fixture.inputs.owner;
@@ -35,6 +42,7 @@ function serviceReply(route) {
   return route.fulfill({
     headers: { date: new Date(now * 1000).toUTCString() },
     json: {
+      market: [{ asset: "SOL", price: 150, onchainPrice: onchain ? 150.2 : null }, { asset: "BTC", price: 46_000, onchainPrice: null }],
       feePayer: { paused: service === "paused", shortLamports: service === "paused" ? 1_000_000 : 0, rollupLamports: 24_000_000 },
       reporters: [{ asset: "SOL", status: { lastLandedAt: service === "silent" ? now - 60 : now - 1 } }],
       checkpoint: { finishedAt: now - 600, everyS: 21_600, soonestS: 7_200, nextRoutineAt: now + 21_000, nextEarliestAt: now + 6_600, waiting: false },
@@ -64,6 +72,11 @@ function account(key, path) {
       bytes.writeBigInt64LE(now + 30n * 86400n, offset + fields.expiry);
       bytes.writeBigInt64LE(now + 86400n, offset + fields.buy_until);
     }
+    // A third series, listed a day ago: still open on chain, and past its buying window.
+    const offset = layouts.SeriesTable.fields.series + 2 * layouts.Series.size;
+    bytes[offset + layouts.Series.fields.state] = 1;
+    bytes.writeBigInt64LE(now + 29n * 86400n, offset + layouts.Series.fields.expiry);
+    bytes.writeBigInt64LE(now - 60n, offset + layouts.Series.fields.buy_until);
   }
   if (name === "board") {
     const fields = layouts.Board.fields;
@@ -109,7 +122,7 @@ try {
       if (url.origin === site) {
         if (url.pathname === "/api/service") return serviceReply(route);
         if (url.pathname === "/api/relay" && request.method() === "GET")
-          return route.fulfill({ json: { relayer: sponsor, opensLeftToday: 5, txLeftToday: 200 } });
+          return route.fulfill({ json: { relayer: sponsor, opensLeftToday: opensLeft, txLeftToday: 200 } });
         // The faucet's refusal, to be shown as the server wrote it.
         if (url.pathname === "/api/faucet" && request.method() === "POST")
           return route.fulfill({ status: 429, json: { error: FAUCET_REFUSAL } });
@@ -160,10 +173,20 @@ try {
     const cap = page.getByText("+9.75%", { exact: true });
     await cap.waitFor();
     await devnet();
+    // Before "Connect wallet" is pressed: what a visitor needs, and how many sponsored accounts are left today.
+    await page.getByText(NEEDS + " 5 sponsored accounts left today. The count resets at 00:00 UTC.", { exact: true }).waitFor();
+    // No on-chain price in the service's report: CoinGecko is credited, GeckoTerminal is not.
+    assert((await page.getByText("Data by CoinGecko API", { exact: true }).count()) >= 2);
+    assert.equal(await page.getByText(GECKOTERMINAL).count(), 0);
+    // The simulator's $100 is hypothetical and keeps its dollar sign.
+    await page.getByText("What happens to $100?", { exact: true }).waitFor();
     assert.deepEqual(await page.locator('a[href^="/buy/"]').evaluateAll((links) => links.map((link) => link.getAttribute("href"))), ["/buy/SOL", "/buy/BTC"]);
     // No wallet is installed in this browser: the dialog says which to get.
     await page.getByRole("button", { name: "Connect wallet", exact: true }).click();
-    await page.getByText("Install Phantom, Solflare or Backpack and set it to Solana devnet", { exact: true }).waitFor();
+    const dialog = page.getByRole("dialog");
+    await dialog.getByText("No Solana wallet extension was found in this browser. Install Phantom, Solflare or Backpack, set it to Solana devnet, then reload this page.", { exact: true }).waitFor();
+    await dialog.getByText(/^Where the devnet switch is\. Phantom: /).waitFor();
+    await dialog.getByText("On a phone, open this page in the browser inside the wallet’s app. That path has not been tried yet.", { exact: true }).waitFor();
     assert.equal(await page.getByRole("button", { name: "Email", exact: true }).count(), 0);
     await page.getByRole("button", { name: "Cancel", exact: true }).click();
     await page.getByRole("dialog").waitFor({ state: "hidden" });
@@ -173,6 +196,19 @@ try {
     await page.getByRole("link", { name: "Buy SOL with a buffer" }).click();
     await page.getByText("Cap +9.75%", { exact: true }).waitFor();
     assert(await page.getByRole("button", { name: "Buy SOL", exact: true }).isDisabled());
+    // The buffer is said as what it absorbs, never as a floor, and the worked outcomes beside it agree.
+    await page.getByText("The first 10% of a fall is absorbed. Beyond that you lose what the asset loses, less 10 points.", { exact: true }).waitFor();
+    assert.equal(await page.getByText(/Protected to/).count(), 0);
+    await page.locator(".promise").getByText("Loss buffer", { exact: true }).locator("xpath=..").getByText("10%", { exact: true }).waitFor();
+    assert.deepEqual(await page.locator(".outcomes li").allInnerTexts().then((rows) => rows.map((row) => row.replace(/\s+/g, " "))),
+      ["If it falls 5% you get 100.00 test USDC", "If it falls 20% you get 90.00 test USDC", "If it rises 14.63% you get 109.75 test USDC"]);
+    await page.getByText("Loss if SOL falls to zero", { exact: true }).locator("xpath=..").getByText("90.00 test USDC", { exact: true }).waitFor();
+    // What buying costs, with the exit spread the config publishes (50 bps in the fixture).
+    await page.getByText(/^Nothing is charged when you buy\. The cap you are offered is lower than the cap the service’s model calls fair, and that difference is how the pool is paid\. Leaving early pays the model’s value of the position less (0\.5%|the exit spread), so buying and leaving at once returns less than you paid\.$/).waitFor();
+    await page.getByLabel("Amount in test USDC").waitFor();
+    // A visitor who lands here first reads what is needed under "Connect a wallet to buy."
+    await page.getByText("Connect a wallet to buy.", { exact: true }).waitFor();
+    await page.getByText(NEEDS, { exact: false }).waitFor();
     await page.getByText(/^Price posted \d+ s ago by the service; the source quote can be up to 2 minutes old\.$/).waitFor();
     await devnet();
     assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
@@ -183,6 +219,10 @@ try {
     await page.getByText(/Waiting for a current pool valuation/).waitFor();
     stale = false;
     await page.getByText(/Waiting for a current pool valuation/).waitFor({ state: "detached" });
+    // Test tokens are written as test USDC, never with a dollar sign; no wallet is not a fault.
+    await page.getByText("Value (model-priced)", { exact: true }).locator("xpath=..").getByText(/^[\d,]+\.\d\d test USDC$/).waitFor();
+    await page.getByText("Your share", { exact: true }).locator("xpath=..").getByText("Connect a wallet to see your share", { exact: true }).waitFor();
+    assert.equal(await page.locator(".card").filter({ hasText: "Value (model-priced)" }).getByText(/\$|Unavailable/).count(), 0);
     await page.getByText("On devnet the pool is unhedged. Unhedged, the model expects it to lose about 3% per position on average. Test tokens only.", { exact: true }).waitFor();
     await devnet();
     // The service's own report decides the banner on every page.
@@ -196,10 +236,32 @@ try {
       }
     }
     service = "ok";
+    await page.goto("/status");
+    // A series past its buying window is not called open.
+    await page.getByRole("cell", { name: "buying closed", exact: true }).waitFor();
+    assert.equal(await page.getByRole("cell", { name: "open", exact: true }).count(), 2);
+    await page.getByText("Value (model-priced)", { exact: true }).locator("xpath=..").getByText(/^[\d,]+\.\d\d test USDC$/).waitFor();
+    // Once the service reports an on-chain price, GeckoTerminal is credited beside CoinGecko.
+    assert.equal(await page.getByText(GECKOTERMINAL).count(), 0);
+    onchain = true;
+    await page.reload();
+    await page.getByRole("link", { name: GECKOTERMINAL, exact: true }).first().waitFor();
+    onchain = false;
     await page.goto("/how");
     await page.getByText("Connect a Solana wallet set to devnet.", { exact: false }).waitFor();
     await devnet();
     assert.equal(await page.locator(".banner").count(), 0);
+    // The explainer says what a visitor needs and how a position is paid for, and its chart says it is an example.
+    await page.getByText(NEEDS, { exact: false }).waitFor();
+    await page.getByText("Example: compare a $100 position at the model’s cap", { exact: true }).waitFor();
+    await page.getByText(/^The cap limits your gains in exchange for the buffer\. Nothing is charged when you buy\. .* Leaving early pays the model’s value of the position less 0\.5%, so buying and leaving at once returns less than you paid\.$/).waitFor();
+    assert.equal(await page.getByText(/no fee or premium/i).count(), 0);
+    assert.equal(await page.getByText(GECKOTERMINAL).count(), 0);
+    // With none of the day's sponsored accounts left, the page says so before a wallet is connected, and what is still possible.
+    opensLeft = 0;
+    await page.goto("/positions");
+    await page.getByText(NEEDS + " " + NONE_LEFT, { exact: true }).waitFor();
+    opensLeft = 5;
     await page.goto("/");
     await cap.waitFor();
     broken = true;
@@ -240,10 +302,15 @@ try {
     await page.getByText(owner.slice(0, 4) + "…" + owner.slice(-4), { exact: true }).waitFor();
     assert.equal(await page.evaluate(() => JSON.stringify([Object.entries(localStorage), Object.keys(sessionStorage)])), JSON.stringify([[["buffer:wallet", "Fixture wallet"]], []]));
     // The account's positions, cash and history are what the RPC holds.
-    const held = page.locator(".card h2").filter({ hasText: /^SOL · \$/ });
+    const held = page.locator(".card h2").filter({ hasText: /^SOL · [\d,]+\.\d\d test USDC$/ });
     await held.nth(1).waitFor();
     assert.equal(await held.count(), 2);
-    await page.getByText("Wallet", { exact: true }).locator("xpath=..").getByText("$500.00", { exact: true }).waitFor();
+    await page.getByText("Wallet", { exact: true }).locator("xpath=..").getByText("500.00 test USDC", { exact: true }).waitFor();
+    // No balance of test tokens carries a dollar sign: the header, the cash card, the positions.
+    assert.equal(await page.locator(".who").getByText(/\$/).count(), 0);
+    assert.equal(await page.locator(".card").filter({ hasText: "Available" }).getByText(/\$/).count(), 0);
+    // A connected wallet is not told again what it needs.
+    assert.equal(await page.getByText(NEEDS, { exact: false }).count(), 0);
     const bought = page.locator(".history li");
     await bought.filter({ hasText: "Buy" }).waitFor();
     assert.equal(await bought.count(), 1);
@@ -255,16 +322,16 @@ try {
     await button("Get 1,000 test USDC").click();
     await page.getByText(FAUCET_REFUSAL, { exact: true }).waitFor();
     // A deposit within the wallet's balance can be sent, unless the service is paused.
-    await page.getByLabel("Deposit from wallet in USDC").fill("25");
-    await button("Deposit USDC").and(page.locator(":enabled")).waitFor();
+    await page.getByLabel("Deposit from wallet in test USDC").fill("25");
+    await button("Deposit test USDC").and(page.locator(":enabled")).waitFor();
     assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
     service = "paused";
     await page.reload();
     // The remembered wallet reconnects without a prompt.
     await button("Disconnect").waitFor();
     await page.locator(".banner").filter({ hasText: PAUSED }).waitFor();
-    await page.getByLabel("Deposit from wallet in USDC").fill("25");
-    assert(await button("Deposit USDC").isDisabled());
+    await page.getByLabel("Deposit from wallet in test USDC").fill("25");
+    assert(await button("Deposit test USDC").isDisabled());
     // Once the rollup has handed the account back, only closing is left.
     service = "ok";
     released = true;

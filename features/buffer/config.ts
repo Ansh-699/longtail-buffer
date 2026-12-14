@@ -27,6 +27,13 @@ export const chain = () => (BUFFER_CONFIG.cluster === "mainnet" ? "solana:mainne
 /** Shown on every page, in the notice and in the footer. */
 export const NETWORK_NOTICE = BUFFER_CONFIG.cluster === "mainnet" ? "Solana mainnet · Capital is at risk" : "Solana devnet · test tokens with no value";
 
+/** What the token is called on the pages. Devnet tokens are test tokens and are never written with a dollar sign. */
+export const TOKEN = BUFFER_CONFIG.cluster === "mainnet" ? "USDC" : "test USDC";
+
+/** What a visitor needs, said on the page before "Connect wallet" is pressed. */
+export const WALLET_NEEDS =
+  "To try it you need a Solana wallet extension (Phantom, Solflare or Backpack) set to devnet. The wallet needs no SOL. Test USDC comes from the faucet on the Positions page.";
+
 export const explorerTx = (signature: string, rollup: boolean) =>
   rollup
     ? `https://explorer.solana.com/tx/${signature}?cluster=custom&customUrl=${encodeURIComponent(BUFFER_CONFIG.erRpc)}`

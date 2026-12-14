@@ -4,8 +4,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { address, type Instruction } from "@solana/kit";
 import type { Executed, SigningWallet } from "rollup-kit-web";
 
-import { configured } from "./config.ts";
-import { fetchActivity, fetchBase, fetchRollup, program, relayer, sendRelayed, sendRollup, type Base, type ChainEvent, type Rollup } from "./chain.ts";
+import { TOKEN, configured } from "./config.ts";
+import { fetchActivity, fetchBase, fetchRollup, program, relayer, sendRelayed, sendRollup, sponsor, type Base, type ChainEvent, type Rollup, type Sponsor } from "./chain.ts";
 
 /**
  * Calls `read` now and every `intervalMs`. A change of `key` drops the old
@@ -67,8 +67,12 @@ export const useBase = (owner: string | null) => usePolled<Base>(() => fetchBase
 export const useActivity = (owner: string | null) =>
   usePolled<ChainEvent[]>(() => (owner ? fetchActivity(owner) : Promise.resolve([])), 15_000, `activity:${owner ?? ""}`, configured() && !!owner);
 
-/** The sponsor's address: the key that pays the fee and the rent of relayed transactions. `null` until the relayer answers. */
-export const useRelayer = (enabled: boolean) => usePolled<string>(relayer, 60_000, "relayer", configured() && enabled).data;
+/**
+ * The sponsor: the key that pays the fee and the rent of relayed
+ * transactions, and how many new accounts it will still pay for today.
+ * Asked once a minute; `null` until the relayer answers.
+ */
+export const useSponsor = () => usePolled<Sponsor>(sponsor, 60_000, "sponsor", configured()).data;
 
 /** A price history for an asset from this site's chart route, as `[unix ms, price]`; empty until it answers. */
 export function useChart(symbol: string | undefined): [number, number][] {
@@ -173,7 +177,7 @@ export function useActions(wallet: SigningWallet, getToken: () => Promise<string
     withdraw: (amount: bigint) => rollup("Withdraw", async (p) => {
       // The rollup debits immediately. Recheck the L1 destination before signing.
       const address = owner();
-      if (!(await fetchBase(address)).payoutReady) throw new Error("Restore your wallet’s USDC account before withdrawing.");
+      if (!(await fetchBase(address)).payoutReady) throw new Error(`Restore your wallet’s ${TOKEN} account before withdrawing.`);
       return p.requestWithdrawal({ owner: address, amount });
     }),
     lpDeposit: (amount: bigint) => rollup("Add to the pool", (p) => p.lpDeposit({ owner: owner(), amount })),

@@ -39,6 +39,60 @@ describe("amounts", () => {
   });
 });
 
+describe("what the pages say", () => {
+  it("writes test tokens as test USDC, never with a dollar sign", () => {
+    expect(model.tokens(1_000n * USDC)).toBe("1,000.00 test USDC");
+    expect(model.tokens(0n)).toBe("0.00 test USDC");
+    expect(model.tokens(12_001_940_000n)).not.toContain("$");
+  });
+
+  it("describes a buffer as what it absorbs, in step with the payoff", () => {
+    expect(model.bufferSentence(1_000)).toBe("The first 10% of a fall is absorbed. Beyond that you lose what the asset loses, less 10 points.");
+    expect(model.bufferSentence(500)).toBe("The first 5% of a fall is absorbed. Beyond that you lose what the asset loses, less 5 points.");
+    expect(model.bufferSentence(1_000)).not.toMatch(/protect|floor|guarantee/i);
+    // The sentence is the program's payoff: a fall inside the buffer loses nothing, a fall of f beyond it loses f less the buffer, down to zero.
+    for (const [bufferBps, points] of [[1_000, 10n], [500, 5n]] as const) {
+      expect(payoffAtoms(100n - points, 100n, 100n * USDC, bufferBps, 870)).toBe(100n * USDC);
+      for (const fall of [20n, 40n, 100n]) expect(payoffAtoms(100n - fall, 100n, 100n * USDC, bufferBps, 870)).toBe((100n - fall + points) * USDC);
+    }
+  });
+
+  it("says how a position is paid for, with the exit spread the config publishes", () => {
+    const note = model.pricingNote(50);
+    expect(note).toBe("Nothing is charged when you buy. The cap you are offered is lower than the cap the service’s model calls fair, and that difference is how the pool is paid. Leaving early pays the model’s value of the position less 0.5%, so buying and leaving at once returns less than you paid.");
+    expect(model.pricingNote(125)).toContain("less 1.25%");
+    expect(model.pricingNote(undefined)).toContain("less the exit spread");
+    expect(model.exitNote(50)).toBe("An early exit is filled at the service’s model value of the position less 0.5%. That can be less than you paid.");
+    expect(model.exitNote(undefined)).toContain("less the exit spread.");
+    for (const text of [note, model.pricingNote(undefined), model.exitNote(50)]) expect(text).not.toMatch(/no fee|no premium|free/i);
+  });
+
+  it("credits GeckoTerminal only when the service reports an on-chain price", () => {
+    // What the hosted service answered on 14 Dec 2026: no on-chain token is configured.
+    expect(model.onchainUsed([{ asset: "SOL", onchainPrice: null, price: 57.2 }, { asset: "BTC", onchainPrice: null, price: 46_825 }])).toBe(false);
+    expect(model.onchainUsed([{ asset: "SOL", onchainPrice: null }, { asset: "BTC", onchainPrice: 46_801.5 }])).toBe(true);
+    for (const absent of [undefined, null, [], [null], [{ asset: "SOL" }], "onchainPrice", { onchainPrice: 1 }]) expect(model.onchainUsed(absent)).toBe(false);
+  });
+
+  it("says how many sponsored accounts are left today, and what is still possible when none is", () => {
+    expect(model.sponsoredLine(30)).toBe("30 sponsored accounts left today. The count resets at 00:00 UTC.");
+    expect(model.sponsoredLine(1)).toBe("1 sponsored account left today. The count resets at 00:00 UTC.");
+    expect(model.sponsoredLine(0)).toBe("No sponsored accounts are left today. The count resets at 00:00 UTC. Until then you can still read every page and use the payout calculator. Accounts that are already open are not affected.");
+    // Not known yet, or not a count: nothing is said.
+    for (const unknown of [null, undefined, -1, 1.5, Number.NaN]) expect(model.sponsoredLine(unknown)).toBeNull();
+  });
+
+  it("calls an open series past its buying window closed", () => {
+    const now = 2_000_000_000;
+    const series = { state: CONSTANTS.SERIES_OPEN, buyUntil: BigInt(now + 60) };
+    expect(model.seriesState(series, now)).toBe("open");
+    expect(model.seriesState(series, now + 60)).toBe("buying closed");
+    expect(model.seriesState({ ...series, state: CONSTANTS.SERIES_SAMPLING }, now + 60)).toBe("sampling");
+    expect(model.seriesState({ ...series, state: CONSTANTS.SERIES_SETTLED }, now)).toBe("settled");
+    expect(model.seriesState({ ...series, state: CONSTANTS.SERIES_FALLBACK }, now)).toBe("returned");
+  });
+});
+
 describe("withdrawals and liquidity", () => {
   it("distinguishes an empty payout account from a missing, frozen or mismatched account", () => {
     const mint = address("EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v");
@@ -109,7 +163,11 @@ describe("what can be bought", () => {
     const stale = model.listingFor(model.buyable(t, other, 0, now), 30);
     expect(stale?.quote).toBeNull();
     expect(reason(model.offer(stale, other, 1, now))).toMatch(/cap quote/);
-    expect(reason(model.offer(null, b, 1, now))).toBe("No series is open for buying right now.");
+    // Between 16:00 and 16:05 UTC nothing is listed for sale: the page says when the next series comes.
+    expect(reason(model.offer(null, b, 1, now))).toBe("No series is open for buying right now. The service lists the next one at 16:05 UTC each day.");
+    // No board is not "no series": the listing time is said only when the board was read.
+    expect(reason(model.offer(listing, null, 1, now))).toBe("Waiting for the price board.");
+    expect(reason(model.offer(null, null, 1, now))).toBe("Waiting for the price board.");
     // Past its buying window a series is not listed for sale.
     expect(model.buyable(t, b, 0, now + model.DAY)).toEqual([]);
     expect(model.buyable(null, b, 0, now)).toEqual([]);

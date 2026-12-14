@@ -1,9 +1,10 @@
 /**
  * The hackathon's attribution rule as a test: every page shows "Data by
- * CoinGecko API" (linked to the API page) and, because the board price can
- * come from the onchain endpoints, "On-chain data provided by
- * GeckoTerminal"; and so does every card on a page that shows a price, a
- * cap, a mark or a chart derived from CoinGecko data.
+ * CoinGecko API" (linked to the API page), and so does every card on a
+ * page that shows a price, a cap, a mark or a chart derived from CoinGecko
+ * data. "On-chain data provided by GeckoTerminal" is shown beside it only
+ * while the service reports an on-chain price: a page that shows no
+ * GeckoTerminal data does not credit GeckoTerminal.
  *
  * Read from the source, so it runs without a server. `scripts/check-attribution.mjs`
  * checks the same in the HTML a running app serves.
@@ -39,14 +40,28 @@ function cards(source: string): string[] {
 }
 
 describe("attribution", () => {
-  it("names both sources and links them", () => {
+  it("names CoinGecko on every page and links it", () => {
     const ui = read("components/ui.tsx");
     expect(ui).toContain("Data by CoinGecko API");
     expect(ui).toContain('COINGECKO_API_URL = "https://www.coingecko.com/en/api"');
-    expect(ui).toContain("On-chain data provided by GeckoTerminal");
-    expect(ui).toContain('GECKOTERMINAL_URL = "https://www.geckoterminal.com"');
     // Every page's footer carries it.
     expect(ui).toMatch(/<footer>\s*<Attribution \/>/);
+  });
+
+  it("credits GeckoTerminal only while the service reports an on-chain price", () => {
+    const ui = read("components/ui.tsx");
+    expect(ui).toContain("On-chain data provided by GeckoTerminal");
+    expect(ui).toContain('GECKOTERMINAL_URL = "https://www.geckoterminal.com"');
+    // One place writes the credit, and it is behind what the service says.
+    expect(ui.match(/On-chain data provided by GeckoTerminal/g)).toHaveLength(1);
+    const attribution = ui.slice(ui.indexOf("export function Attribution"), ui.indexOf("export function Needs"));
+    expect(attribution).toMatch(/const onchain = useOnchain\(\);/);
+    expect(attribution).toMatch(/\{onchain && \(/);
+    expect(read("components/service-provider.tsx")).toContain("onchainUsed(useContext(Context).reading?.status.market)");
+    // No page or component switches it on by hand or names GeckoTerminal itself.
+    for (const file of [...pages(), "components/payoff.tsx", "components/wallet-dialog.tsx"]) {
+      expect(read(file), file).not.toMatch(/GeckoTerminal|onchain=/);
+    }
   });
 
   it("is on every page and on every card that shows market data", () => {

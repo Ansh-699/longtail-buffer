@@ -25,6 +25,7 @@ import {
   type Ticket,
   type User,
 } from "@/clients/buffer/src/index.ts";
+import { TOKEN } from "./config.ts";
 
 export const DAY = 86_400;
 
@@ -36,6 +37,9 @@ export function usd(atoms: bigint | number): string {
   const value = Number(atoms) / 1e6;
   return value.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 }
+
+/** An amount of the token as the pages write it: `1,234.56 test USDC`. The dollar sign is kept for prices of SOL and bitcoin. */
+export const tokens = (atoms: bigint | number): string => `${usd(atoms)} ${TOKEN}`;
 
 /** Basis points as a percentage: `1120` -> `"11.2%"`. */
 export function pct(bps: number): string {
@@ -98,6 +102,9 @@ export function listingFor(listings: readonly Listing[], termDays: number): List
   return near[0]?.listing ?? null;
 }
 
+/** The keeper lists one series per asset a day, five minutes after 16:00 UTC (`LIST_AFTER` in `services/bufferd/src/keeper.rs`), and buying the last one ends at 16:00 UTC. */
+export const NO_SERIES = "No series is open for buying right now. The service lists the next one at 16:05 UTC each day.";
+
 export type Offer =
   | { ok: true; capBps: number; bufferBps: number; slot: number; expiry: number }
   | { ok: false; reason: string };
@@ -108,7 +115,8 @@ export type Offer =
  * asked to sign.
  */
 export function offer(listing: Listing | null, board: Board | null, tier: number, now: number): Offer {
-  if (!listing || !board) return { ok: false, reason: "No series is open for buying right now." };
+  if (!board) return { ok: false, reason: "Waiting for the price board." };
+  if (!listing) return { ok: false, reason: NO_SERIES };
   const price = board.assets[listing.series.asset];
   if (!freshPrice(price, now)) return { ok: false, reason: "Waiting for a fresh price." };
   const quote = listing.quote;
@@ -116,6 +124,52 @@ export function offer(listing: Listing | null, board: Board | null, tier: number
   const capBps = quote.capBps[tier] ?? 0;
   if (capBps === 0) return { ok: false, reason: "No series is open for buying right now: the pricing model has no cap to offer for this buffer." };
   return { ok: true, capBps, bufferBps: CONSTANTS.BUFFER_TIERS[tier], slot: listing.slot, expiry: Number(listing.series.expiry) };
+}
+
+/** A listed series as the Status page names it: an open one whose buying window has ended is "buying closed". */
+export function seriesState(series: Pick<Series, "state" | "buyUntil">, now: number): string {
+  if (series.state === CONSTANTS.SERIES_OPEN) return now < Number(series.buyUntil) ? "open" : "buying closed";
+  return ["free", "open", "sampling", "settled", "returned"][series.state] ?? String(series.state);
+}
+
+/** What a buffer does, in words that cannot be read as a floor on the loss. */
+export function bufferSentence(bufferBps: number): string {
+  const points = pct(bufferBps).replace("%", "");
+  return `The first ${points}% of a fall is absorbed. Beyond that you lose what the asset loses, less ${points} points.`;
+}
+
+/**
+ * How a position is paid for, said wherever a visitor decides. The buyer is
+ * charged nothing at purchase: `Buy` moves the notional into escrow and the
+ * pool pays the protocol fee. The price is in the cap, which the service
+ * quotes below its model's fair cap. An early exit is filled at the model's
+ * value less `exitSpreadBps`, the figure the program's config publishes.
+ */
+export function pricingNote(exitSpreadBps: number | undefined): string {
+  const spread = exitSpreadBps === undefined ? "the exit spread" : pct(exitSpreadBps);
+  return `Nothing is charged when you buy. The cap you are offered is lower than the cap the service’s model calls fair, and that difference is how the pool is paid. Leaving early pays the model’s value of the position less ${spread}, so buying and leaving at once returns less than you paid.`;
+}
+
+/** What stands under "Exit now" on the Positions page: how an early exit is priced. */
+export function exitNote(exitSpreadBps: number | undefined): string {
+  return `An early exit is filled at the service’s model value of the position less ${exitSpreadBps === undefined ? "the exit spread" : pct(exitSpreadBps)}. That can be less than you paid.`;
+}
+
+/** Whether the service's report (`market` of `/api/service`) carries an on-chain price for any asset. Only then is GeckoTerminal credited. */
+export function onchainUsed(market: unknown): boolean {
+  return Array.isArray(market) && market.some((asset) => typeof (asset as { onchainPrice?: unknown } | null)?.onchainPrice === "number");
+}
+
+/**
+ * What the pages say about the day's sponsored accounts, from
+ * `opensLeftToday` of `GET /api/relay`; `null` while it is not known. The
+ * relayer counts per UTC day (`worker/relayer.ts`).
+ */
+export function sponsoredLine(left: number | null | undefined): string | null {
+  if (typeof left !== "number" || !Number.isInteger(left) || left < 0) return null;
+  if (left === 0)
+    return "No sponsored accounts are left today. The count resets at 00:00 UTC. Until then you can still read every page and use the payout calculator. Accounts that are already open are not affected.";
+  return `${left} sponsored account${left === 1 ? "" : "s"} left today. The count resets at 00:00 UTC.`;
 }
 
 /** The cap to send as `minCapBps`: the cap shown less a tenth of a point, so a tick down between click and landing does not fail the buy. */

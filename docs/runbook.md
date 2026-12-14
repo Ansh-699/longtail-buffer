@@ -28,13 +28,13 @@ The Worker's routes, limits and secrets are in [`deploy/cloudflare/README.md`](.
 
 ```sh
 curl -fsS https://api.ansht.in/buffer/healthz               # 503 once no price post has landed for 30 s
-node deploy/cloudflare/verify.mjs https://buffer.ansht.in   # pages, routes, service, relayer; sends nothing
+node deploy/cloudflare/verify.mjs https://buffer.ansht.in   # pages, routes, service, relayer; its three POSTs must be refused with 405
 node scripts/journey.mjs --fresh --send --out journey.json  # the whole visit with a new key holding 0 SOL
 ```
 
 `verify.mjs` passed its 63 checks on 14 Dec 2026 at 11:00 UTC. The journey's two runs of that day are in the README.
 
-The journey spends one of the day's 5 new accounts and one of its 10 faucet grants, so run it at most once a day. Its exit codes:
+The journey spends one of the day's 30 new accounts and one of its 40 faucet grants, which visitors share, so run it at most once a day. Its exit codes:
 
 | Code | Meaning |
 | --- | --- |
@@ -79,7 +79,7 @@ bash scripts/signed/run.sh rollup   # MagicBlock local stack, ports 8899, 7799 a
 
 All three commands create temporary wallets and a test mint, compile the real program and start a disposable production build of Next.js. The page gets a Wallet Standard wallet with one account. Its key is not in the page: every signature is asked of the script, which signs with a fresh Ed25519 key. The relayer runs with no login and knows the wallet by its signature. It checks that signature, co-signs the deposit and submits the transaction. `SIGN_IN=privy` runs the email login instead, against stand-ins for Privy's hooks and issuer. The build substitutions are confined to a temporary copy under `target/`. The tests use fixed prices posted by the script, and a stand-in for the service's report of itself. No `bufferd` runs in them.
 
-The first command runs Agave with the browser clock ten minutes fast. It waits for funding in a finalized slot after genesis because Agave 4.2.1 can report a healthy validator before it accepts any transfers. It connects the wallet, deposits $250 of test USDC from Positions and the remaining $50 from Buy. The test withholds the balance refresh after the second confirmation and verifies that the funding prompt stays hidden until the receipt arrives. It also checks protection against a deposit that would mint no shares, LP redemption, a SOL purchase and its entry in the account's history, early exit cancellation and fulfillment, checkpointing, a withdrawal with a missing destination, restoration and a second payout attempt. Every successful browser action must have its own confirmed transaction. The wallet, vault, withdrawal ticket and payment receipt must agree to the atom. A reload must reconnect the remembered wallet without a prompt.
+The first command runs Agave with the browser clock ten minutes fast. It waits for funding in a finalized slot after genesis because Agave 4.2.1 can report a healthy validator before it accepts any transfers. It connects the wallet, deposits 250 test USDC from Positions and the remaining 50 from Buy. The test withholds the balance refresh after the second confirmation and verifies that the funding prompt stays hidden until the receipt arrives. It also checks protection against a deposit that would mint no shares, LP redemption, a SOL purchase and its entry in the account's history, early exit cancellation and fulfillment, checkpointing, a withdrawal with a missing destination, restoration and a second payout attempt. Every successful browser action must have its own confirmed transaction. The wallet, vault, withdrawal ticket and payment receipt must agree to the atom. A reload must reconnect the remembered wallet without a prompt.
 
 The second command runs the same journey on an offline Surfpool ledger. It advances the validator clock until the first LP request expires, checks the program's refusal and signs a replacement request in Chrome. It then advances through fixing and expiry, checks that the exit button disappears, submits 108 signed samples for SOL, withholds BTC samples and confirms the BTC principal refund after 24 more hours. It uses the same program limits as Agave.
 
@@ -166,8 +166,8 @@ Do not run it with `--send` against the hosted deployment: its pool is funded al
 ```sh
 # dry run against the deployment: balances, the token account and the config are read, nothing is sent
 node scripts/devnet-setup.mjs --program <id> --mint <test USDC mint> \
-  --step fund --to <relayer>:0.3 --to <faucet>:0.1 --to <keeper>:0.265 \
-  --step reserve --faucet <faucet> --amount 100000 \
+  --step fund --to <relayer>:0.85 --to <faucet>:0.1 --to <keeper>:0.265 \
+  --step reserve --faucet <faucet> --amount 120000 \
   --step roles --redeem-delay-s 120
 # the same with --send --keypair <admin.json> to act
 ```

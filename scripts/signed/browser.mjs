@@ -224,12 +224,12 @@ try {
   await button(privy ? "Email" : walletName).click();
   await button("Disconnect").waitFor();
   assert.equal(await page.evaluate(() => localStorage.getItem("buffer:wallet")), privy ? null : walletName);
-  const transfer = page.getByLabel("Deposit from wallet in USDC");
+  const transfer = page.getByLabel("Deposit from wallet in test USDC");
   await transfer.fill("301");
   assert(await button("Open account and deposit").isDisabled());
   await transfer.fill("250");
   await act("Open account and deposit", rpc);
-  await button("Deposit USDC").waitFor();
+  await button("Deposit test USDC").waitFor();
   assert.equal(await balance(ata), 50n * USDC);
   // An account holding cash cannot be closed, and the page says what to do first.
   await page.getByText(/Withdraw your cash first\./).waitFor();
@@ -246,8 +246,8 @@ try {
   // Only an actionable quote may offer a top-up. Hold the next balance
   // refresh while the signed transaction confirms on the real ledger.
   await page.goto("/buy/sol");
-  await page.getByLabel("Amount in USDC").fill("300");
-  const promptTopUp = /^Deposit \$50\.00 from your wallet/;
+  await page.getByLabel("Amount in test USDC").fill("300");
+  const promptTopUp = /^Deposit 50\.00 test USDC from your wallet/;
   await page.getByText(/Waiting for a fresh price/).first().waitFor();
   assert.equal(await button(promptTopUp).count(), 0);
   await quote();
@@ -290,7 +290,7 @@ try {
     await page.getByText(/You can redeem in/).waitFor();
     console.log("PASS expired redemption refused and replaced");
   }
-  await act(/^Redeem \$/);
+  await act(/^Redeem \d/);
   assert.equal((await position()).lpShares, 0n);
   assert.equal((await position()).cash, deposit);
 
@@ -301,7 +301,7 @@ try {
   }
   async function buy() {
     await page.goto("/buy/sol");
-    await page.getByLabel("Amount in USDC").fill("100");
+    await page.getByLabel("Amount in test USDC").fill("100");
     await quote();
     const maturity = page.locator("time[datetime]");
     await maturity.waitFor();
@@ -326,7 +326,7 @@ try {
   // Let the page see the request before it is filled, so it can say what became of the position.
   await page.getByText(/^Exit requested for at least/).waitFor();
   await step("Fill exit", [await p.fillExit({ reporter: reporter.address, owner, index: 0, value: 100n * USDC })], reporter);
-  await page.getByText(/^Exit filled for at least \$/).waitFor();
+  await page.getByText(/^Exit filled for at least \d/).waitFor();
   assert.equal((await position()).cash, deposit);
   assert.equal((await pool()).locked, 0n);
 
@@ -339,7 +339,7 @@ try {
       p.listSeries({ keeper: me, slot: 1, asset: 1, expiry, buyUntil: expiry - C.FIXING_WINDOW, maxCapBps: 3000, maxNotional: 10_000n * USDC }),
     ]);
     await page.goto("/buy/btc");
-    await page.getByLabel("Amount in USDC").fill("100");
+    await page.getByLabel("Amount in test USDC").fill("100");
     await step("Publish BTC test quote", [
       p.postPrice({ reporter: reporter.address, asset: 1, price: 80_000n * USDC, confidence: 0, publishTime: stamp(), volBps: 6000, fwdBps: 0 }),
       p.postQuotes({ reporter: reporter.address, quotes: [{ slot: 1, caps: [800, 0, 0] }] }),
@@ -385,11 +385,11 @@ try {
   } else await step("Checkpoint balances", checkpoint);
   await page.goto("/positions");
   await page.getByRole("radio", { name: "Withdraw" }).click();
-  await page.getByLabel("Withdraw to wallet in USDC").fill((Number(payout) / 1e6).toString());
+  await page.getByLabel("Withdraw to wallet in test USDC").fill((Number(payout) / 1e6).toString());
   // On MagicBlock the payout is automatic. Close the empty destination
   // after the wallet precheck, before the request reaches the validator.
   closeDuringApproval = rollup;
-  await act("Withdraw USDC");
+  await act("Withdraw test USDC");
   assert.equal((await read(mine.ticket, decodeTicket)).requestedTotal, payout);
   if (rollup) {
     await waitFor("ticket commit", async () => (await read(mine.ticket, decodeTicket, rpc)).requestedTotal === payout);
@@ -422,7 +422,7 @@ try {
   assert.equal((await position()).cash, 0n);
   // A reload reconnects the remembered wallet without a prompt.
   await page.reload();
-  await page.getByText(mode === "settle" ? "$300.67" : "$300.00", { exact: true }).waitFor();
+  await page.getByText(mode === "settle" ? "300.67 test USDC" : "300.00 test USDC", { exact: true }).waitFor();
   await button("Disconnect").click();
   await button("Connect wallet").waitFor();
   assert.equal(await page.evaluate(() => localStorage.getItem("buffer:wallet")), null);

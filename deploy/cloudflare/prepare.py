@@ -109,6 +109,8 @@ with tempfile.TemporaryDirectory(dir=base) as stage:
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(asset, target)
     shutil.copyfile(root / "app/fonts/OFL.txt", public / "OFL.txt")
+    # The icon every page links, also answered at /favicon.ico (worker/index.ts).
+    shutil.copyfile(root / "app/icon.svg", public / "icon.svg")
     destination = base / "public"
     if destination.exists():
         destination.rename(Path(stage) / "previous")

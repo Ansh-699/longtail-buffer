@@ -17,6 +17,9 @@ export interface WalletDialogProps {
   email?: () => void;
 }
 
+/** Where each wallet keeps its network setting. Not checked against the wallets' current versions: the README lists a real wallet as not yet tried. */
+const DEVNET_SWITCH = "Where the devnet switch is. Phantom: Settings, Developer Settings, Testnet Mode. Solflare: Settings, General, Network. Backpack: Settings, Solana, RPC Connection.";
+
 const INSTALL = [
   ["Phantom", "https://phantom.com/download"],
   ["Solflare", "https://solflare.com/download"],
@@ -50,12 +53,18 @@ export function WalletDialog({ open, wallets, pending, error, connect, close, em
                 {pending === name ? `Waiting for ${name}…` : name}
               </button>
             ))}
-            <p className="muted">Set the wallet to {network}.</p>
+            <p className="muted">Set the wallet to {network} first. It needs no SOL, and test USDC comes from the faucet on the Positions page.</p>
+            <p className="muted">{DEVNET_SWITCH}</p>
           </>
         ) : (
-          <p>
-            Install {link(0)}, {link(1)} or {link(2)} and set it to {network}
-          </p>
+          <>
+            <p>
+              No Solana wallet extension was found in this browser. Install {link(0)}, {link(1)} or {link(2)}, set it to {network}, then reload this page.
+            </p>
+            <p className="muted">The wallet needs no SOL, and test USDC comes from the faucet on the Positions page.</p>
+            <p className="muted">{DEVNET_SWITCH}</p>
+            <p className="muted">On a phone, open this page in the browser inside the wallet’s app. That path has not been tried yet.</p>
+          </>
         )}
         {email && (
           <button className="quiet" disabled={pending !== null} onClick={email}>

@@ -55,9 +55,9 @@ The checkpoint is [this `FinishCheckpoint`](https://explorer.solana.com/tx/4EiWm
 
 ## What a day can cost on devnet
 
-**The relayer and the faucet.** [`deploy/cloudflare/README.md`](../deploy/cloudflare/README.md) has the limits and the arithmetic. At the default limits the relayer spends or holds at most 47,122,000 lamports a UTC day (about 0.047 SOL) and the faucet at most 7,594,750 (about 0.0076 SOL) and 10,000 test USDC. Of the relayer's 9,024,400 per account, 2,885,440 came back in the one close observed.
+**The relayer and the faucet.** [`deploy/cloudflare/README.md`](../deploy/cloudflare/README.md) has the limits and the arithmetic. At the hosted limits (30 new accounts and 40 faucet grants a UTC day) the relayer spends or holds at most 272,732,000 lamports a day (about 0.273 SOL) and the faucet at most 30,379,000 (about 0.030 SOL) and 40,000 test USDC. Of the relayer's 9,024,400 per account, 2,885,440 came back in the first close observed. The second close of 14 Dec, at 15:33:18 UTC, returned its 2,760,400 of rent as well.
 
-On 14 Dec at 10:57 UTC the relayer held 134,806,640 lamports and the faucet 48,481,050 lamports and 98,000 test USDC. At the daily maximum that is under 3 days for the relayer and 6 days for the faucet's SOL. Refill them with `scripts/devnet-setup.mjs --step fund` (`docs/runbook.md`).
+On 14 Dec at 16:46 UTC the relayer held 128,522,640 lamports and the faucet 47,721,575 lamports and 97,000 test USDC: less than one day at the new limits. At 18:05 UTC they were refilled with `scripts/devnet-setup.mjs --step fund` and `--step reserve` (`docs/runbook.md`): the relayer to 1.5 SOL, the faucet to 0.4 SOL and 400,000 test USDC. Three full days at the limits need the relayer at 0.85 SOL and the faucet at 0.1 SOL and 120,000 test USDC.
 
 **The checkpoint account**, which pays every commit in the rollup. It held 91,168,864 lamports in the rollup at 10:57 UTC.
 
@@ -121,7 +121,7 @@ With `--crank` and the crank runner the script sends no `Sample`: it schedules t
 
 ## Round 5 on a local rollup (11 Dec 2026)
 
-The board and the sample crank at a nonce (the checkpoint account keeps the board's, the series its crank's), the crank every 100 slots for 744 runs, the keeper's payouts. **Local** only, program at f31c4dd.
+The board and the sample crank at a nonce (the checkpoint account keeps the board's, the series its crank's), the crank every 100 slots for 744 runs, the keeper's payouts. **Local** only, with the program as it stood late on 11 Dec 2026.
 
 | What | Measured |
 | --- | --- |
@@ -130,7 +130,7 @@ The board and the sample crank at a nonce (the checkpoint account keeps the boar
 | The sample crank | 258 bytes (its `Sample` now names the checkpoint account too; 225 before), 10,176 lamports, `(258 + 60) * 32`; first run 100 slots after the slot it was made in; one run per interval (10 runs for 10 intervals due); three samples on its own 19 to 22 s after the window opened |
 | What the checkpoint account spent in all | 226,032 lamports in the plain run, 236,208 with the crank (the plain run's and the crank's rent) |
 | A stranger's lamports (`--squat`) | 1,000,000 lamports sent on Solana to the board's and the crank's old fixed addresses and to the address of the first nonce tried for each: the rollup showed a system account at each. `InitBoard` and `ScheduleSample` there were refused with `AddressTaken` (27402, 0x6B0A) before the Magic program or Hydra was asked, cost the checkpoint account nothing, and the next nonce made each. Funded again once they existed, the board (0 lamports and 6,816 bytes in the rollup) took a price and the crank (258 bytes) took its samples |
-| Compute, LiteSVM (same kit, round 4's program built from 476a1e4 beside this one) | `InitBoard` 3,279 to 8,074 units in local mode and 4,151 to 8,724 in rollup mode (the bump search over `["board", nonce]`: the test nonce's bump is the fourth tried); `PostPrice` 1,021 to 1,283 and `Sample` 760 to 1,019 (they load the checkpoint account); `ScheduleSample` 1,016 to 1,300 in local mode, and 10,007 to 5,630 in rollup mode, where the crank's own bump search is luck of the seed |
+| Compute, LiteSVM (same kit, round 4's program built beside this one) | `InitBoard` 3,279 to 8,074 units in local mode and 4,151 to 8,724 in rollup mode (the bump search over `["board", nonce]`: the test nonce's bump is the fourth tried); `PostPrice` 1,021 to 1,283 and `Sample` 760 to 1,019 (they load the checkpoint account); `ScheduleSample` 1,016 to 1,300 in local mode, and 10,007 to 5,630 in rollup mode, where the crank's own bump search is luck of the seed |
 
 ## bufferd on a local rollup (11 Dec 2026)
 
@@ -142,7 +142,7 @@ The board and the sample crank at a nonce (the checkpoint account keeps the boar
 | The board | created by the keeper in the same pass; the reporter's first price 7.3 s later |
 | A listing | the keeper's next pass after a 12,000 USDC pool deposit: a 30-day SOL series with 250 USDC of room (a 48th of the pool's value, the risk limit); the quoter's caps on the board within seconds |
 | Withdrawals that wait for a checkpoint | paid on mainnet 19.3 s after the last request: the keeper's checkpoint on one pass, its payout pass on the next (passes are 10 s apart). That keeper brought a checkpoint forward on every pass; it now waits `CHECKPOINT_SOONEST_S` after the last one (re-run at 300 s, **local**: the checkpoint 300 s after the one before it, the requests paid 309.5 s after the last of them) |
-| A payout that cannot land (round 5) | a user deposited 50 USDC, closed his USDC token account and asked for it back. Before the fix the keeper sent his `PayWithdrawal` every pass, and each landed as a failed transaction: 32 of them in 326 s, 160,000 lamports of the keeper's (about 0.04 SOL a day for one such account). At f31c4dd: none in the same 326 s; the keeper reads each owner's token account and waits until it can take the payout |
+| A payout that cannot land (round 5) | a user deposited 50 USDC, closed his USDC token account and asked for it back. Before the fix the keeper sent his `PayWithdrawal` every pass, and each landed as a failed transaction: 32 of them in 326 s, 160,000 lamports of the keeper's (about 0.04 SOL a day for one such account). After the fix: none in the same 326 s; the keeper reads each owner's token account and waits until it can take the payout |
 | The board at a nonce (round 5) | made by the keeper in its first pass, 3 ms after the top-up showed; the reporters found it through the checkpoint account and posted the first price 4.3 s later. 16 of 16 checks |
 
 ## CoinGecko calls

@@ -5,7 +5,7 @@ import Link from "next/link";
 
 import { CONSTANTS, type AssetInfo } from "@/clients/buffer/src/index.ts";
 import { useAccount } from "@/components/app-providers.tsx";
-import { Attribution, Shell, cashOf } from "@/components/ui.tsx";
+import { Attribution, Needs, Shell, cashOf } from "@/components/ui.tsx";
 import { Coin } from "@/components/coin.tsx";
 import { Sculpture } from "@/components/sculpture.tsx";
 import { Posted, Scenario } from "@/components/payoff.tsx";
@@ -43,6 +43,7 @@ export default function Home() {
           </div>
           <h1>Choose your <span>buffer</span></h1>
           <p>Trade some upside for a cushion against the first 5% or 10% of a drop. You take any loss beyond it.</p>
+          <Needs />
         </div>
         <Sculpture symbol={symbol} move={move} />
         <div className="quotes">

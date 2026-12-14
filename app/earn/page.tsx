@@ -6,7 +6,7 @@ import { CONSTANTS, poolNav } from "@/clients/buffer/src/index.ts";
 import { useAccount } from "@/components/app-providers.tsx";
 import { useService } from "@/components/service-provider.tsx";
 import { ActivityLog, Attribution, Card, Shell, cashOf } from "@/components/ui.tsx";
-import { freshPoolMark, parseUsd, pct, usd } from "@/features/buffer/model.ts";
+import { freshPoolMark, parseUsd, pct, tokens } from "@/features/buffer/model.ts";
 import { useActions, useBase, useNow, useRollup } from "@/features/buffer/use-buffer.ts";
 
 function duration(seconds: number) {
@@ -68,11 +68,11 @@ export default function Earn() {
         {pool && !nav && <p role="status">Waiting for a current pool valuation. Deposits and redemptions will resume when it updates.</p>}
         <div className="row">
           <span className="muted">Value (model-priced)</span>
-          <strong className="num">{nav ? `$${usd(nav.nav)}` : "Unavailable"}</strong>
+          <strong className="num">{nav ? tokens(nav.nav) : "Unavailable"}</strong>
         </div>
         <div className="row">
           <span className="muted">Set aside for open positions</span>
-          <span className="num">{pool && nav ? `$${usd(pool.locked)} (${pct(nav.utilisationBps)} of capital)` : "Unavailable"}</span>
+          <span className="num">{pool && nav ? `${tokens(pool.locked)} (${pct(nav.utilisationBps)} of capital)` : "Unavailable"}</span>
         </div>
         <div className="row">
           <span className="muted">Limit on what may be set aside</span>
@@ -80,17 +80,19 @@ export default function Earn() {
         </div>
         <div className="row">
           <span className="muted">Your share</span>
-          <strong className="num">{mine === null ? "Unavailable" : `$${usd(mine)}`}</strong>
+          <strong className="num">
+            {!account.authenticated ? "Connect a wallet to see your share" : mine !== null ? tokens(mine) : rollup && !rollup.user ? "None: this wallet has no account yet" : "Unavailable"}
+          </strong>
         </div>
         <Attribution />
       </Card>
       {account.authenticated && (
         <Card title="Add or take out">
           <label>
-            Add from your cash (${usd(cash ?? 0n)} available)
+            Add from your cash ({tokens(cash ?? 0n)} available)
             <input inputMode="decimal" value={deposit} onChange={(event) => setDeposit(event.target.value)} placeholder="0.00" />
           </label>
-          {first && <p className="muted">The first deposit leaves ${usd(CONSTANTS.DEAD_SHARES)} in the pool permanently. Only the remainder earns shares.</p>}
+          {first && <p className="muted">The first deposit leaves {tokens(CONSTANTS.DEAD_SHARES)} in the pool permanently. Only the remainder earns shares.</p>}
           {noShares && <p role="alert">This deposit would receive no shares.</p>}
           <button disabled={!current || paused || !nav || !!noShares || amount === null || amount <= 0n || cash === null || amount > cash || actions.busy} onClick={() => amount !== null && void actions.lpDeposit(amount)}>
             Add to the pool
@@ -102,7 +104,7 @@ export default function Earn() {
                 <input type="range" min="1" max="100" value={percent} onChange={e => setPercent(e.target.valueAsNumber)} />
               </label>
               <button className="quiet" disabled={!current || paused || !nav || shares === 0n || actions.busy} onClick={() => void actions.lpRequestRedeem(shares)}>
-                Request redemption{nav && pool?.shares ? " · about $" + usd(shares * nav.nav / pool.shares) : ""}
+                Request redemption{nav && pool?.shares ? " · about " + tokens(shares * nav.nav / pool.shares) : ""}
               </button>
             </>
           )}
@@ -110,7 +112,7 @@ export default function Earn() {
           {redeemAt !== null && chainTime !== null && chainTime < redeemAt && <p className="muted">You can redeem in {duration(redeemAt - chainTime)}.</p>}
           {redeemAt !== null && chainTime !== null && chainTime >= redeemAt && (
             <button className="quiet" disabled={!current || paused || !liquid || actions.busy} onClick={() => void actions.lpRedeem()}>
-              {liquid ? "Redeem $" + usd(redemption) : "Waiting for available capital"}
+              {liquid ? "Redeem " + tokens(redemption) : "Waiting for available capital"}
             </button>
           )}
           <p className="muted">
@@ -129,7 +131,7 @@ export default function Earn() {
             That figure is from a backtest on CoinGecko daily closes from 2021 to November 2026, with one 30 day position opened every day: an unhedged pool
             loses money in a rising market, on average 1% to 3% of each position.
           </p>
-          <p>Treat the pool as a demonstration, not a place for savings.</p>
+          <p>Treat the pool as a devnet test, not a place for savings.</p>
         </div>
       </Card>
     </Shell>

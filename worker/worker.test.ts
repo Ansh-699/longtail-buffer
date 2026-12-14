@@ -3,7 +3,7 @@ import { coSign } from "rollup-kit-web";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { OPCODE } from "../clients/buffer/src/index.ts";
-import worker, { type WorkerEnv } from "./index.ts";
+import worker, { NOT_FOUND_PAGE, type WorkerEnv } from "./index.ts";
 import { NOON, USDC, error, harness, type Harness } from "./harness.ts";
 import { STALE_AFTER_S, relayPost, rowId } from "./relayer.ts";
 
@@ -486,6 +486,46 @@ describe("the Worker's routes", () => {
     }
     expect(await (await h.fetch("/earn", { headers: { RSC: "1" } })).text()).toBe("/earn.rsc");
     expect((await h.fetch("/earn", { headers: { RSC: "1", "Next-Router-Segment-Prefetch": "/_tree" } })).status).toBe(204);
+  });
+
+  it("answers an address that names no page with a 404 a person can read, and the way back", async () => {
+    h = await harness();
+    for (const path of ["/nope", "/buy/TSLA", "/buy/tsla", "/practice", "/buy/SOL/extra", "/.env"]) {
+      const response = await h.fetch(path);
+      const html = await response.text();
+      expect([path, response.status, response.headers.get("content-type")]).toEqual([path, 404, "text/html; charset=utf-8"]);
+      expect(html).toContain("This page does not exist");
+      expect(html).toContain('<a href="/">Go to the Buffer home page</a>');
+      expect(html).toContain("Solana devnet · test tokens with no value");
+      // It runs nothing and loads nothing from anywhere else.
+      expect(html).not.toMatch(/<script|https?:\/\//);
+      expect(response.headers.get("content-security-policy")).toContain("default-src 'none'");
+    }
+    // A path that fits a pattern and names no file is the same page, not an empty answer.
+    const missing = { ...h.env, ASSETS: { fetch: async () => new Response(null, { status: 404 }) } };
+    const chunk = await h.fetch("/_next/static/chunks/gone.js", {}, missing);
+    expect([chunk.status, await chunk.text()]).toEqual([404, NOT_FOUND_PAGE]);
+    const head = await h.fetch("/nope", { method: "HEAD" });
+    expect([head.status, await head.text()]).toEqual([404, ""]);
+  });
+
+  it("sends an asset typed in another case to its page, and /buy to the list", async () => {
+    h = await harness();
+    for (const [path, to] of [["/buy/sol", "/buy/SOL"], ["/buy/Btc", "/buy/BTC"], ["/buy/btc/", "/buy/BTC"], ["/buy", "/"]]) {
+      const response = await h.fetch(path, { redirect: "manual" });
+      expect([path, response.status, response.headers.get("location")]).toEqual([path, 308, to]);
+    }
+    // The pages themselves are served, not redirected, and an asset that is not listed is not found.
+    expect((await h.fetch("/buy/SOL", { redirect: "manual" })).status).toBe(200);
+    expect((await h.fetch("/buy/doge", { redirect: "manual" })).status).toBe(404);
+  });
+
+  it("serves the icon at both addresses a browser asks for", async () => {
+    h = await harness();
+    for (const path of ["/icon.svg", "/favicon.ico"]) {
+      const icon = await h.fetch(path);
+      expect([path, icon.status, await icon.text(), icon.headers.get("content-type")]).toEqual([path, 200, "/icon.svg", "image/svg+xml"]);
+    }
   });
 
   it("says what the deployment is, without a secret in it", async () => {

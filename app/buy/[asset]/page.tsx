@@ -6,9 +6,9 @@ import Link from "next/link";
 import { CONSTANTS, payoffAtoms } from "@/clients/buffer/src/index.ts";
 import { useAccount } from "@/components/app-providers.tsx";
 import { DOWN_NOTICE, useService } from "@/components/service-provider.tsx";
-import { ActivityLog, Attribution, Card, Shell, Sparkline, cashOf } from "@/components/ui.tsx";
-import { BUFFER_CONFIG, assetBySymbol } from "@/features/buffer/config.ts";
-import { BUFFERS, buyable, capacity, depositNeeded, freshPrice, listingFor, minCap, offer, outcomes, parseUsd, pct, sizeForLoss, usd } from "@/features/buffer/model.ts";
+import { ActivityLog, Attribution, Card, Needs, Shell, Sparkline, cashOf } from "@/components/ui.tsx";
+import { BUFFER_CONFIG, TOKEN, assetBySymbol } from "@/features/buffer/config.ts";
+import { BUFFERS, bufferSentence, buyable, capacity, depositNeeded, freshPrice, listingFor, minCap, offer, outcomes, parseUsd, pct, pricingNote, sizeForLoss, tokens, usd } from "@/features/buffer/model.ts";
 import { useActions, useBase, useChart, useNow, useRollup } from "@/features/buffer/use-buffer.ts";
 
 import { Coin } from "@/components/coin.tsx";
@@ -70,8 +70,8 @@ export default function Buy({ params }: { params: Promise<{ asset: string }> }) 
   else if (hasAccount && cash === null) blocked = "Waiting for your rollup account.";
   else if (base.config.pause & CONSTANTS.PAUSE_TRADING) blocked = "Buying is paused.";
   else if (!quoted.ok) blocked = quoted.reason;
-  else if (notional === null) blocked = "Enter an amount in dollars.";
-  else if (notional < CONSTANTS.MIN_NOTIONAL) blocked = "The smallest position is 20 USDC.";
+  else if (notional === null) blocked = `Enter an amount in ${TOKEN}.`;
+  else if (notional < CONSTANTS.MIN_NOTIONAL) blocked = `The smallest position is ${tokens(CONSTANTS.MIN_NOTIONAL)}.`;
   else if (overLimit) blocked = "This amount exceeds your loss limit.";
   else if (rollup.user?.positions.every(p => p.state !== CONSTANTS.POSITION_EMPTY)) blocked = "All eight position slots are in use.";
   else if (listing) {
@@ -79,7 +79,7 @@ export default function Buy({ params }: { params: Promise<{ asset: string }> }) 
     if (!blocked && (cash === null || cash < notional)) {
       if (base.config.pause & CONSTANTS.PAUSE_DEPOSITS) blocked = "Deposits are paused.";
       else {
-        blocked = `You have $${usd(cash ?? 0n)} to spend. Deposit USDC first.`;
+        blocked = `You have ${tokens(cash ?? 0n)} to spend. Deposit first.`;
         short = depositNeeded(notional, cash, hasAccount);
       }
     }
@@ -95,7 +95,7 @@ export default function Buy({ params }: { params: Promise<{ asset: string }> }) 
       <Card title="Payoff at expiry" wide>
         {quoted.ok ? <>
           <Scenario symbol={asset.symbol} strike={freshPrice(price, now) ? Number(price.price) : undefined} buffer={quoted.bufferBps} cap={quoted.capBps}
-            amount={notional ?? 0n} move={move} change={setMove} />
+            amount={notional ?? 0n} move={move} change={setMove} test />
           <Swings points={chart} move={move} change={setMove} />
         </> : <p role="status" className="empty">{rollup || rollupError ? quoted.reason : "Reading the price board…"}</p>}
         <Attribution />
@@ -112,17 +112,18 @@ export default function Buy({ params }: { params: Promise<{ asset: string }> }) 
         <Attribution />
         <div className="promise" aria-live="polite">
           <div>
-            <span className="muted">Protected to</span>
-            <strong className="num">-{pct(bufferBps)}</strong>
+            <span className="muted">Loss buffer</span>
+            <strong className="num">{pct(bufferBps)}</strong>
           </div>
           <div>
             <span className="muted">Model-priced cap</span>
             <strong className="num">{quoted.ok ? `+${pct(quoted.capBps)}` : "—"}</strong>
           </div>
         </div>
+        <p className="muted" style={{ margin: 0 }}>{bufferSentence(bufferBps)}</p>
         {!quoted.ok && (rollup || rollupError) && <p className="muted">{quoted.reason}</p>}
         <label>
-          Amount in USDC
+          Amount in {TOKEN}
           <input inputMode="decimal" value={amount} onChange={(event) => setAmount(event.target.value)} aria-invalid={notional === null} />
         </label>
         {quoted.ok && (
@@ -132,22 +133,22 @@ export default function Buy({ params }: { params: Promise<{ asset: string }> }) 
                 {outcomes(notional, quoted.bufferBps, quoted.capBps).map((outcome) => (
                   <li key={outcome.label}>
                     <span>{outcome.label}</span>
-                    <span className="num">you get ${usd(outcome.payout)}</span>
+                    <span className="num">you get {tokens(outcome.payout)}</span>
                   </li>
                 ))}
               </ul>
             )}
             <div className="riskSizer">
-              {loss !== null && <div className="row"><span>Loss if {asset.symbol} falls to zero</span><strong>${usd(loss)}</strong></div>}
+              {loss !== null && <div className="row"><span>Loss if {asset.symbol} falls to zero</span><strong>{tokens(loss)}</strong></div>}
               <label>Maximum loss at expiry (optional)
-                <input inputMode="decimal" placeholder="Enter a limit in USDC" value={budget}
+                <input inputMode="decimal" placeholder={`Enter a limit in ${TOKEN}`} value={budget}
                   aria-invalid={budget !== "" && limit === null} onChange={e => setBudget(e.target.value)} />
               </label>
               {budget && <div aria-live="polite">
-                {limit === null ? "Enter a dollar amount with up to six decimals." : sized < CONSTANTS.MIN_NOTIONAL ?
-                  "No position of at least $20 fits your balance and loss limit." :
+                {limit === null ? "Enter an amount with up to six decimals." : sized < CONSTANTS.MIN_NOTIONAL ?
+                  `No position of at least ${tokens(CONSTANTS.MIN_NOTIONAL)} fits your balance and loss limit.` :
                   <button className="quiet" onClick={() => setAmount(usd(sized).replace(/,/g, ""))}>
-                    Use ${usd(sized)} within limit
+                    Use {tokens(sized)} within limit
                   </button>}
               </div>}
               <p className="muted">Applies to this quote at expiry only. Early exits can lose more.</p>
@@ -158,6 +159,7 @@ export default function Buy({ params }: { params: Promise<{ asset: string }> }) 
               })} UTC</time>. The average price over the last 30 minutes determines your payout.
               You bear losses beyond the buffer. Minimum gain cap at purchase is {pct(minCap(quoted.capBps))}.
             </p>
+            <p className="muted" style={{ margin: 0 }}>{pricingNote(base?.config?.exitSpreadBps)}</p>
           </>
         )}
         <button
@@ -168,14 +170,15 @@ export default function Buy({ params }: { params: Promise<{ asset: string }> }) 
           {actions.busy ? "Working..." : `Buy ${asset.symbol}`}
         </button>
         {blocked && <p className="muted">{blocked}</p>}
+        <Needs />
         {account.authenticated && short > 0n && wallet >= short && (
           <button className="quiet" disabled={actions.busy} onClick={() => void actions.deposit(short)}>
-            Deposit ${usd(short)} from your wallet (one signature, no network fee)
+            Deposit {tokens(short)} from your wallet (one signature; the sponsor pays the network fee)
           </button>
         )}
         {account.authenticated && short > 0n && wallet < short && (
           <p className="muted">
-            Wallet balance is ${usd(wallet)} USDC. {BUFFER_CONFIG.faucet ? <><Link href="/positions">Get test USDC on the Positions page</Link>, then deposit.</> : "Use only the configured token on this cluster."} Wallet <span className="num">{account.address}</span>.
+            Wallet balance is {tokens(wallet)}. {BUFFER_CONFIG.faucet ? <><Link href="/positions">Get test USDC on the Positions page</Link>, then deposit.</> : "Use only the configured token on this cluster."} Wallet <span className="num">{account.address}</span>.
           </p>
         )}
         <ActivityLog log={actions.log} />

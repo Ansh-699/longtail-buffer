@@ -1,6 +1,6 @@
 # Buffer: architecture
 
-A position is a cash-settled agreement in USDC on the price of one asset over one term. Losses inside the buffer (5, 10 or 20%) are absorbed; gains are paid up to a cap fixed when the position opens. The user pays no premium and no fee. The other side is a pool that moves the position's largest possible gain out of its free cash the moment the position opens, so it can always pay.
+A position is a cash-settled agreement in USDC on the price of one asset over one term. Losses inside the buffer (5, 10 or 20%) are absorbed; beyond it the holder loses what the asset loses, less the buffer. Gains are paid up to a cap fixed when the position opens. Nothing is charged at purchase: `Buy` moves the notional into escrow and the pool pays the protocol fee. The price is in the cap, which the service quotes below the cap its model calls fair (by the pool's edge, the protocol fee and a volatility margin), and an early exit is filled at the model's value less the exit spread (0.5% on devnet). The other side is a pool that moves the position's largest possible gain out of its free cash the moment the position opens, so it can always pay.
 
 ```
 Browser (a Wallet Standard wallet: Phantom, Solflare, Backpack)
@@ -10,12 +10,13 @@ Browser (a Wallet Standard wallet: Phantom, Solflare, Backpack)
    |                 /api/service, /api/chart, /api/config: read-only
    |                 Solana:  Config, vault, Receipt                      never delegated
    '-- rollup -----> User, Ticket, Pool, SeriesTable, Checkpoint  delegated, committed at checkpoints
+                     (a User keeps each open position's strike and cap)
                      Board: prices, volatility, caps, fixing      ephemeral, can never be committed
 bufferd (Rust, on a VM): market -> reporter | quoter | keeper | sampler | /status
 Magic Action: commit of a Ticket -> PayWithdrawal on Solana
 ```
 
-This is the deployment on Solana devnet and MagicBlock `devnet-as` since 14 Dec 2026. The wallet signs every rollup transaction itself and pays no fee there. The hedger exists in `bufferd` and is off on devnet.
+This is the deployment on Solana devnet and MagicBlock `devnet-as` since 14 Dec 2026. The wallet signs every rollup transaction itself and pays no network fee there. The hedger exists in `bufferd` and is off on devnet.
 
 ## Accounts
 
@@ -35,7 +36,7 @@ One table instead of a hundred series accounts means one delegation and one comm
 
 ### Addresses nobody can block
 
-The rollup creates two kinds of account itself: the board (an ephemeral account) and each sample crank (Hydra's). Anyone can stop it creating an account whose address they can work out in advance: they send lamports to it on Solana (about 0.001 SOL), the rollup then shows a system account there, and the Magic program and Hydra refuse to create over it for as long as the lamports stay (rollup-kit's Spike 4). Until round 5 both addresses were known in advance (`["board"]`, and a crank seed of the slot and the listing id), and a LiteSVM test showed both blocked for good (0f67dad). Now, as rollup-kit prescribes:
+The rollup creates two kinds of account itself: the board (an ephemeral account) and each sample crank (Hydra's). Anyone can stop it creating an account whose address they can work out in advance: they send lamports to it on Solana (about 0.001 SOL), the rollup then shows a system account there, and the Magic program and Hydra refuse to create over it for as long as the lamports stay (rollup-kit's Spike 4). Until round 5 both addresses were known in advance (`["board"]`, and a crank seed of the slot and the listing id), and a LiteSVM test showed both blocked for good. Now, as rollup-kit prescribes:
 
 * `InitBoard` takes a nonce (8 random bytes; zeros refused), makes the board at `["board", nonce]`, and the checkpoint account keeps the nonce (`board_nonce`): the account that sponsors the board, which the same rollup transaction writes. Every instruction that reads the board takes the checkpoint account and derives the board from its nonce.
 * `ScheduleSample` takes a nonce; the crank's seed is `"buffer-sample", slot, id` with the nonce in its last 8 bytes, and the series keeps it (`crank_nonce`).
@@ -144,7 +145,13 @@ Closing is two steps for the wallet (`closeAccount` in `features/buffer/use-buff
 
 ## The board and the data rule
 
-Everything derived from CoinGecko data (prices, volatility, drift, caps, fixing samples, settlement prices, the pool mark) lives in the board. In the rollup the board is an ephemeral account, which cannot be committed, so none of it reaches Solana. What Solana holds is the product's own outcomes: amounts users agreed to, payouts, shares.
+What the service posts from CoinGecko data (prices, volatility, drift, the caps on offer, fixing samples, settlement prices, the pool mark) lives in the board. In the rollup the board is an ephemeral account, which cannot be committed, so the board itself never reaches Solana.
+
+Two numbers derived from that data do leave the board. `Buy` copies the board price into the position as its `strike` and the quoted cap as its `cap_bps` (`programs/buffer/src/position.rs`), because they are the position's terms. A position sits inline in its owner's `User` account for as long as it is open: up to 30 days, plus the time until it settles. `CheckpointUser` commits the whole `User` account, so every checkpoint that writes that user puts the strike and cap of each position it then holds on Solana, where they stay until a later checkpoint writes the account without that position or the account is closed. The amounts worked out from them are committed too: the pool's `locked` (each position's notional times its cap) and every payout.
+
+The rollup's ledger keeps more than the board does. Every `PostPrice` is a rollup transaction with the price in its data, and this project does not decide how long the rollup keeps its ledger: on 14 Dec 2026 at 17:00 UTC the rollup's RPC still returned this program's transactions of 13 Dec 12:20 UTC, 28.7 hours old, with their data.
+
+No raw API response is written to a chain or to disk, and the comment on `Board` in `programs/buffer/src/state.rs` ("none of it ever reaches mainnet") is true of the board only. Whether keeping a position's strike and cap for its term fits CoinGecko's terms is not claimed here. A version with real money would need CoinGecko's written agreement for it, or a second source to strike and settle on.
 
 Because the board can vanish (a rollup restart), nothing depends on it surviving: each board entry carries the id of the listing it belongs to and counts as empty for any other; a settled series whose fixing is gone is sampled and finalised again before anyone is paid; a series that was fixed once never falls back.
 

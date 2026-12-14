@@ -3,11 +3,9 @@
 import { CONSTANTS, poolNav } from "@/clients/buffer/src/index.ts";
 import { useService } from "@/components/service-provider.tsx";
 import { Attribution, Card, Shell, utcDay } from "@/components/ui.tsx";
-import { BUFFER_CONFIG } from "@/features/buffer/config.ts";
-import { DAY, freshPoolMark, pct, usd } from "@/features/buffer/model.ts";
+import { BUFFER_CONFIG, TOKEN } from "@/features/buffer/config.ts";
+import { DAY, freshPoolMark, pct, seriesState, tokens, usd } from "@/features/buffer/model.ts";
 import { useNow, useRollup } from "@/features/buffer/use-buffer.ts";
-
-const STATES = ["free", "open", "sampling", "settled", "returned"];
 
 export default function Status() {
   const { data: rollup, error } = useRollup(null);
@@ -62,7 +60,7 @@ export default function Status() {
               <th>State</th>
               <th>Expires in</th>
               <th>Model-priced caps (5 / 10 / 20% buffer)</th>
-              <th>Open</th>
+              <th>Bought, of the most ({TOKEN})</th>
               <th>Fixing</th>
             </tr>
           </thead>
@@ -74,11 +72,11 @@ export default function Status() {
                 <tr key={slot}>
                   <td className="num">{slot}</td>
                   <td>{BUFFER_CONFIG.assets.find((a) => a.index === series.asset)?.symbol ?? series.asset}</td>
-                  <td>{STATES[series.state] ?? series.state}</td>
+                  <td>{seriesState(series, now)}</td>
                   <td className="num">{((Number(series.expiry) - now) / DAY).toFixed(2)} d</td>
                   <td className="num">{ours ? ours.capBps.map((cap) => (cap ? pct(cap) : "-")).join(" / ") : "-"}</td>
                   <td className="num">
-                    ${usd(series.openNotional)} of ${usd(series.maxNotional)}
+                    {usd(series.openNotional)} of {usd(series.maxNotional)}
                   </td>
                   <td className="num">{ours ? `${ours.fixN} / ${CONSTANTS.MIN_SAMPLES}${ours.settlePrice > 0n ? ` at $${usd(ours.settlePrice)}` : ""}` : "-"}</td>
                 </tr>
@@ -93,16 +91,17 @@ export default function Status() {
             )}
           </tbody>
         </table></div>
+        <p className="muted">A series can be bought from its listing at 16:05 UTC until 16:00 UTC the next day. “Buying closed” means its positions run on to expiry and nothing new can be bought in it.</p>
         <Attribution />
       </Card>
       <Card title="Pool">
         <div className="row">
           <span className="muted">Value (model-priced)</span>
-          <span className="num">{nav ? `$${usd(nav.nav)}` : "-"}</span>
+          <span className="num">{nav ? tokens(nav.nav) : "-"}</span>
         </div>
         <div className="row">
           <span className="muted">Set aside</span>
-          <span className="num">{rollup?.pool ? `$${usd(rollup.pool.locked)}` : "-"}</span>
+          <span className="num">{rollup?.pool ? tokens(rollup.pool.locked) : "-"}</span>
         </div>
         <div className="row">
           <span className="muted">Mark age</span>

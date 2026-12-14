@@ -3,6 +3,7 @@
 import { createContext, useContext } from "react";
 
 import { BUFFER_CONFIG } from "@/features/buffer/config.ts";
+import { onchainUsed } from "@/features/buffer/model.ts";
 import { useNow, usePolled } from "@/features/buffer/use-buffer.ts";
 
 /** What `GET /api/service` passes through from the price service. Every field can be absent. */
@@ -73,6 +74,9 @@ export function useService(): Service {
     checkpoint: reading.status.checkpoint ?? null,
   };
 }
+
+/** Whether the service says it read an on-chain price. Without one, no page shows GeckoTerminal data and none credits it. */
+export const useOnchain = (): boolean => onchainUsed(useContext(Context).reading?.status.market);
 
 export const PAUSED_NOTICE = "Paused: the service's fee account is unfunded. Buying, exits and withdrawals resume when it is topped up.";
 export const DOWN_NOTICE = "The price service is not responding";

@@ -1,5 +1,6 @@
 // A read-only check of the hosted site: it asks, and sends nothing that
-// costs the relayer or the faucet anything.
+// costs the relayer or the faucet anything. Three of its requests are POSTs
+// to routes that must refuse them with 405.
 //
 //   node verify.mjs [origin] [--read-only]
 //
@@ -40,6 +41,10 @@ for (const path of PAGES) {
   report(page.status === 200 && (page.headers.get("content-type") ?? "").startsWith("text/html"), `${path} is a page (${page.status})`);
   report(html.includes(NOTICE), `${path} says "${NOTICE}"`);
   report(!/practice/i.test(html), `${path} does not mention a practice mode`);
+  // The hosted service reads no on-chain price, so no page may credit GeckoTerminal; and buying is not "no fee or premium".
+  report(!/GeckoTerminal|geckoterminal\.com/.test(html), `${path} does not credit GeckoTerminal`);
+  report(!/no fee or premium/i.test(html), `${path} does not say "no fee or premium"`);
+  report(/<link[^>]*rel="icon"[^>]*href="\/icon\.svg/.test(html), `${path} links its icon`);
   const policy = page.headers.get("content-security-policy") ?? "";
   report(policy.includes("connect-src 'self' https://rpc.magicblock.app https://devnet-as.magicblock.app;"), `${path} may reach Solana and the rollup, and nothing else`);
   const payload = await get(path, { headers: { RSC: "1" } });
@@ -92,6 +97,14 @@ for (const [path, expected] of [["/buy/TSLA", 404], ["/api/chart/TSLA", 404], ["
   const response = await get(path);
   report(response.status === expected, `${path} answers ${expected} (${response.status})`);
 }
+// An address that names no page is a 404 a person can read; an asset in lower case goes to its page; the icon is served.
+const lost = await get("/no-such-page");
+const lostHtml = await lost.text();
+report(lost.status === 404 && (lost.headers.get("content-type") ?? "").startsWith("text/html") && lostHtml.includes('<a href="/">'), `/no-such-page is a 404 page with a link home (${lost.status}, ${lostHtml.length} bytes)`);
+const lower = await get("/buy/sol");
+report(lower.status === 308 && lower.headers.get("location") === "/buy/SOL", `/buy/sol is sent to /buy/SOL (${lower.status} ${lower.headers.get("location")})`);
+const icon = await get("/favicon.ico");
+report(icon.status === 200 && (icon.headers.get("content-type") ?? "").startsWith("image/svg+xml"), `/favicon.ico is the icon (${icon.status} ${icon.headers.get("content-type")})`);
 const segment = await get("/earn", { headers: { RSC: "1", "Next-Router-Segment-Prefetch": "/_tree" } });
 report(segment.status === 204, `a segment prefetch is declined (${segment.status})`);
 // A POST where none is meant: refused by its method, before anything is read.
