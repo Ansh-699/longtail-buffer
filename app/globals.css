@@ -155,9 +155,9 @@ input[aria-invalid=true] { border-color:var(--bad) }
 .entry { font-size:.9rem }
 .empty { padding:2rem 1rem; background:var(--bg); color:var(--muted); text-align:center; border-radius:1rem }
 .empty a { display:block; margin-top:.75rem }
-.outcomes,.activity { list-style:none; margin:0; padding:0; display:grid; gap:.5rem; font-size:.88rem }
-.outcomes li,.activity li { display:flex; gap:.6rem; justify-content:space-between; flex-wrap:wrap }
-.activity li[data-status="failed"] span:first-child { color:var(--bad) }
+.outcomes,.activity,.history { list-style:none; margin:0; padding:0; display:grid; gap:.5rem; font-size:.88rem }
+.outcomes li,.activity li,.history li { display:flex; gap:.6rem; justify-content:space-between; flex-wrap:wrap }
+.activity li[data-status="failed"] span:first-child,.history li[data-status="failed"] span:first-child { color:var(--bad) }
 .activity li[data-status="ok"] span:first-child { color:var(--good) }
 .bar { position:relative; height:.55rem; background:var(--soft); border-radius:1rem; border:1px solid var(--line) }
 .bar i { position:absolute; top:-.25rem; width:.2rem; height:.95rem; background:var(--accent); border-radius:.2rem }
@@ -262,7 +262,7 @@ footer { border-top:1px solid var(--line); padding-block:1.4rem }
   .quote:hover,.balance:hover { transform:none }
 }
 
-/* Practice account summaries and allocation keys */
+/* Account summaries and allocation keys */
 .accountTotal {
   display:grid; gap:.55rem; padding:1.5rem; border-radius:1.16rem; color:#cbf9ec; font-size:.88rem;
   background:radial-gradient(ellipse 45% 125% at 98% 0,#0d9582,transparent),
@@ -314,3 +314,10 @@ h1.asset svg { width:.96em; height:.96em }
   .scenario circle { transition:cx .18s ease-out, cy .18s ease-out }
   .swings button:enabled:hover { transform:translateY(-2px) }
 }
+
+/* The service's state on every page, and the list of wallets. */
+.home > .notice { margin-top:1rem }
+.banner { justify-self:stretch; padding:.8rem 1rem; border:1px solid #efcdc5; border-radius:.96rem; background:#fdf3f0; font-size:.9rem }
+.walletDialog { width:min(92vw,25rem); padding:0; border:0; border-radius:1.5rem; background:transparent; color:inherit }
+.walletDialog::backdrop { background:#092d2e73 }
+.walletDialog .card { gap:.75rem }

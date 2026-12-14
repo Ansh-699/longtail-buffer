@@ -5,11 +5,13 @@ import { address, type Instruction } from "@solana/kit";
 import type { Executed, SigningWallet } from "rollup-kit-web";
 
 import { configured } from "./config.ts";
-import { fetchBase, fetchRollup, program, sendRelayed, sendRollup, type Base, type Rollup } from "./chain.ts";
+import { fetchActivity, fetchBase, fetchRollup, program, relayer, sendRelayed, sendRollup, type Base, type ChainEvent, type Rollup } from "./chain.ts";
 
 /**
  * Calls `read` now and every `intervalMs`. A change of `key` drops the old
  * value; `refresh` restarts the loop so the next read happens at once.
+ * Nothing is read while the tab is hidden: the loop stops there and starts
+ * again, with a read at once, when the tab is shown.
  */
 export function usePolled<T>(read: () => Promise<T>, intervalMs: number, key: string, enabled = true) {
   const [state, setState] = useState<{ key: string; value: T | null; error: string | null }>({ key, value: null, error: null });
@@ -22,8 +24,11 @@ export function usePolled<T>(read: () => Promise<T>, intervalMs: number, key: st
   useEffect(() => {
     if (!enabled) return;
     let cancelled = false;
+    let reading = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const loop = async () => {
+      if (cancelled || reading || document.hidden) return;
+      reading = true;
       try {
         const value = await readRef.current();
         if (!cancelled) setState({ key, value, error: null });
@@ -31,12 +36,20 @@ export function usePolled<T>(read: () => Promise<T>, intervalMs: number, key: st
         const error = e instanceof Error ? e.message : String(e);
         if (!cancelled) setState({ key, value: null, error });
       }
+      reading = false;
       if (!cancelled) timer = setTimeout(loop, intervalMs);
     };
+    const shown = () => {
+      if (document.hidden) return;
+      clearTimeout(timer);
+      void loop();
+    };
+    document.addEventListener("visibilitychange", shown);
     void loop();
     return () => {
       cancelled = true;
       clearTimeout(timer);
+      document.removeEventListener("visibilitychange", shown);
     };
   }, [key, intervalMs, restart, enabled]);
 
@@ -49,6 +62,30 @@ export const useRollup = (owner: string | null) => usePolled<Rollup>(() => fetch
 
 /** Wallet balance, deposits and the config, from Solana every four seconds. */
 export const useBase = (owner: string | null) => usePolled<Base>(() => fetchBase(owner), 4000, owner ?? "", configured());
+
+/** The last rollup transactions that touched the viewer's account; nothing without a viewer. */
+export const useActivity = (owner: string | null) =>
+  usePolled<ChainEvent[]>(() => (owner ? fetchActivity(owner) : Promise.resolve([])), 15_000, `activity:${owner ?? ""}`, configured() && !!owner);
+
+/** The sponsor's address: the key that pays the fee and the rent of relayed transactions. `null` until the relayer answers. */
+export const useRelayer = (enabled: boolean) => usePolled<string>(relayer, 60_000, "relayer", configured() && enabled).data;
+
+/** A price history for an asset from this site's chart route, as `[unix ms, price]`; empty until it answers. */
+export function useChart(symbol: string | undefined): [number, number][] {
+  const [chart, setChart] = useState<{ symbol: string; points: [number, number][] } | null>(null);
+  useEffect(() => {
+    if (!symbol || !configured()) return;
+    let alive = true;
+    fetch(`/api/chart/${symbol}`)
+      .then((response) => (response.ok ? response.json() : { points: [] }))
+      .then((body: { points?: [number, number][] }) => alive && setChart({ symbol, points: Array.isArray(body.points) ? body.points : [] }))
+      .catch(() => undefined);
+    return () => {
+      alive = false;
+    };
+  }, [symbol]);
+  return chart && chart.symbol === symbol ? chart.points : [];
+}
 
 /** Age prices even during a stalled read, without relying on the device clock for network time. */
 export function useNow(rollup?: Rollup | null): number {
@@ -107,7 +144,7 @@ export function useActions(wallet: SigningWallet, getToken: () => Promise<string
   );
 
   const owner = () => {
-    if (!wallet.address) throw new Error("Sign in to continue.");
+    if (!wallet.address) throw new Error("Connect a wallet to continue.");
     return address(wallet.address);
   };
   const rollup = (label: string, build: (p: Awaited<ReturnType<typeof program>>) => Promise<Instruction> | Instruction) =>
@@ -142,5 +179,33 @@ export function useActions(wallet: SigningWallet, getToken: () => Promise<string
     lpDeposit: (amount: bigint) => rollup("Add to the pool", (p) => p.lpDeposit({ owner: owner(), amount })),
     lpRequestRedeem: (shares: bigint) => rollup("Request redemption", (p) => p.lpRequestRedeem({ owner: owner(), shares })),
     lpRedeem: () => rollup("Redeem", (p) => p.lpRedeem({ owner: owner() })),
+    /**
+     * Two signatures: the rollup hands the empty account back to Solana,
+     * then Solana closes it and returns its rent to the sponsor that paid
+     * it. The relayer pays for the second step only when the rent comes
+     * back to it, so an account someone else paid for is refused here,
+     * before it leaves the rollup. A second press after the first step
+     * landed sends only the second.
+     */
+    closeAccount: async () => {
+      const receipt = base?.receipt;
+      if (!wallet.address || !receipt) return false;
+      const signer = address(wallet.address);
+      const p = await program();
+      // In local mode there is no rollup to leave: ReleaseAccount only checks that the account is empty.
+      const release = async () => {
+        if ((await relayer()) !== receipt.payer) throw new Error("This site’s sponsor did not pay the rent of this account, so it cannot close it.");
+        return sendRollup(wallet, [await p.releaseAccount({ owner: signer })]);
+      };
+      if (!base.released && !(await run("Release account", "Rollup", release))) return false;
+      return run("Close account", "Solana", async () => {
+        // The rollup's commit reaches Solana a few seconds after it lands.
+        for (let tries = 0; p.rollup && !(await fetchBase(signer)).released; tries += 1) {
+          if (tries >= 45) throw new Error("Solana has not received the account from the rollup yet. Press Close account again in a minute.");
+          await new Promise((resolve) => setTimeout(resolve, 2_000));
+        }
+        return sendRelayed(wallet, await getToken(), async () => [await p.closeAccount({ owner: signer, rentRecipient: receipt.payer })]);
+      });
+    },
   };
 }

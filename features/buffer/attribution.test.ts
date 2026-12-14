@@ -71,6 +71,7 @@ describe("attribution", () => {
   });
 
   it("travels with the chart data the app proxies", () => {
-    expect(read("app/api/chart/[asset]/route.ts")).toContain('attribution: "Data by CoinGecko API (https://www.coingecko.com/en/api)"');
+    // The chart route answers from the market cache, which stamps what it returns.
+    expect(read("deploy/cloudflare/market.ts")).toContain('"Data by CoinGecko API (https://www.coingecko.com/en/api)"');
   });
 });

@@ -1,9 +1,17 @@
 #!/usr/bin/env bash
 # Only newly generated keys and an isolated loopback ledger.
+#
+#   bash scripts/signed/run.sh [agave|settle|rollup]
+#
+# The browser signs with a Wallet Standard wallet backed by a fresh key and
+# the relayer runs with no login. SIGN_IN=privy runs the email login
+# instead, against stand-ins for Privy.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 mode=${1:-agave}
 case "$mode" in agave|settle|rollup) ;; *) echo 'Expected agave, settle or rollup' >&2; exit 2 ;; esac
+export SIGN_IN=${SIGN_IN:-wallet}
+case "$SIGN_IN" in wallet|privy) ;; *) echo 'SIGN_IN must be wallet or privy' >&2; exit 2 ;; esac
 mkdir -p target
 dir=$(mktemp -d "$PWD/target/signed.XXXXXXXX")
 cleanup() {

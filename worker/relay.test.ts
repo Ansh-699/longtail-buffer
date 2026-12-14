@@ -14,10 +14,10 @@ import {
   type Instruction,
   type KeyPairSigner,
 } from "@solana/kit";
-import { SYSTEM_PROGRAM_ID, w, ws } from "rollup-kit-web";
+import { SYSTEM_PROGRAM_ID, rs, w, ws } from "rollup-kit-web";
 import { beforeAll, describe, expect, it } from "vitest";
 
-import { BufferProgram } from "@/clients/buffer/src/index.ts";
+import { BufferProgram } from "../clients/buffer/src/index.ts";
 import { embeddedSolanaWallet, verifyAccessToken, type Jwk } from "./privy.ts";
 import { checkRelayTransaction } from "./relay.ts";
 
@@ -59,12 +59,60 @@ const reason = async (bytes: Uint8Array) => {
 };
 
 describe("what the relayer pays for", () => {
-  it("accepts opening the user's own account, depositing, or both", async () => {
+  it("accepts opening the user's own account, depositing, both, or closing it", async () => {
     const open = await program.openAccount({ payer: relayer.address, owner: owner.address });
     const deposit = await program.deposit({ owner: owner.address, amount: 250_000_000n });
-    expect(await check(await wire(relayer.address, [open, deposit], [owner]))).toEqual({ ok: true, kind: "open+deposit" });
-    expect(await check(await wire(relayer.address, [open], [owner]))).toEqual({ ok: true, kind: "open" });
-    expect(await check(await wire(relayer.address, [deposit], [owner]))).toEqual({ ok: true, kind: "deposit" });
+    const close = await program.closeAccount({ owner: owner.address, rentRecipient: relayer.address });
+    expect(await check(await wire(relayer.address, [open, deposit], [owner]))).toEqual({ ok: true, kind: "open+deposit", owner: owner.address });
+    expect(await check(await wire(relayer.address, [open], [owner]))).toEqual({ ok: true, kind: "open", owner: owner.address });
+    expect(await check(await wire(relayer.address, [deposit], [owner]))).toEqual({ ok: true, kind: "deposit", owner: owner.address });
+    expect(await check(await wire(relayer.address, [close], [owner]))).toEqual({ ok: true, kind: "close", owner: owner.address });
+  });
+
+  it("knows a wallet without a login by its signature, and asks it for a first deposit of 20 USDC", async () => {
+    const rules = { bareOpen: false, minOpenDeposit: 20_000_000n };
+    const asWallet = async (instructions: Instruction[], signers: KeyPairSigner[] = [stranger]) => {
+      const result = await checkRelayTransaction(await wire(relayer.address, instructions, signers), program, relayer.address, null, rules);
+      return result.ok ? result : result.reason;
+    };
+    const open = await program.openAccount({ payer: relayer.address, owner: stranger.address });
+    const deposit = (amount: bigint) => program.deposit({ owner: stranger.address, amount });
+    expect(await asWallet([open, await deposit(20_000_000n)])).toEqual({ ok: true, kind: "open+deposit", owner: stranger.address });
+    expect(await asWallet([open])).toMatch(/together with a first deposit/);
+    expect(await asWallet([open, await deposit(19_999_999n)])).toBe("The first deposit is at least 20 USDC.");
+    // Later deposits may be of any size.
+    expect(await asWallet([await deposit(1n)])).toEqual({ ok: true, kind: "deposit", owner: stranger.address });
+    // Whoever signed is the owner, and only of their own account.
+    const theirs = await program.openAccount({ payer: relayer.address, owner: owner.address });
+    expect(await asWallet([{ ...theirs, accounts: (theirs.accounts ?? []).map((meta, i) => (i === 1 ? rs(stranger.address) : meta)) }, await deposit(20_000_000n)])).toMatch(/not the instruction/);
+    expect(await asWallet([await deposit(5n)], [])).toMatch(/not signed/);
+  });
+
+  it("pays for a close only alone, for its owner, with the rent coming back", async () => {
+    const close = await program.closeAccount({ owner: owner.address, rentRecipient: relayer.address });
+    const open = await program.openAccount({ payer: relayer.address, owner: owner.address });
+    const deposit = await program.deposit({ owner: owner.address, amount: 9n });
+    for (const instructions of [[close, deposit], [deposit, close], [open, close], [close, close], [open, deposit, close]]) {
+      expect(await reason(await wire(relayer.address, instructions, [owner]))).toMatch(/Only opening/);
+    }
+    // The rent to the owner, or to anyone else.
+    for (const to of [owner.address, stranger.address]) {
+      const elsewhere = await program.closeAccount({ owner: owner.address, rentRecipient: to });
+      expect(await reason(await wire(relayer.address, [elsewhere], [owner]))).toMatch(/not the instruction/);
+    }
+    // Another wallet's account, signed by this one.
+    const theirs = await program.closeAccount({ owner: stranger.address, rentRecipient: relayer.address });
+    expect(await reason(await wire(relayer.address, [theirs], [stranger]))).toMatch(/your own wallet/);
+    const forged = { ...theirs, accounts: [rs(owner.address), ...(theirs.accounts ?? []).slice(1)] };
+    expect(await reason(await wire(relayer.address, [forged], [owner]))).toMatch(/not the instruction/);
+    // Trailing data, a missing or an extra account, another program.
+    const padded = { ...close, data: new Uint8Array([...(close.data ?? []), 1]) };
+    expect(await reason(await wire(relayer.address, [padded], [owner]))).toMatch(/not the instruction/);
+    const fewer = { ...close, accounts: (close.accounts ?? []).slice(0, 9) };
+    expect(await reason(await wire(relayer.address, [fewer], [owner]))).toMatch(/not the instruction/);
+    const extra = { ...close, accounts: [...(close.accounts ?? []), w(stranger.address)] };
+    expect(await reason(await wire(relayer.address, [extra], [owner]))).toMatch(/not the instruction/);
+    expect(await reason(await wire(relayer.address, [{ ...close, programAddress: MINT }], [owner]))).toMatch(/not the instruction/);
   });
 
   it("refuses a transaction it is not the fee payer of, or that the user did not sign", async () => {
@@ -82,7 +130,7 @@ describe("what the relayer pays for", () => {
   it("refuses a version 1 transaction, whose message carries no instruction list to check", async () => {
     // @solana/kit 8 builds and decodes them; the kit's decodeRelayRequest refuses them.
     const open = await program.openAccount({ payer: relayer.address, owner: owner.address });
-    expect(await check(await wire(relayer.address, [open], [owner], 0))).toEqual({ ok: true, kind: "open" });
+    expect(await check(await wire(relayer.address, [open], [owner], 0))).toEqual({ ok: true, kind: "open", owner: owner.address });
     expect(await reason(await wire(relayer.address, [open], [owner], 1))).toMatch(/not a transaction/);
   });
 

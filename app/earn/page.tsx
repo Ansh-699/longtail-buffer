@@ -1,11 +1,10 @@
 "use client";
 
-import { PracticeAccount } from "@/components/practice.tsx";
-import { configured } from "@/features/buffer/config.ts";
 import { useState } from "react";
 
 import { CONSTANTS, poolNav } from "@/clients/buffer/src/index.ts";
 import { useAccount } from "@/components/app-providers.tsx";
+import { useService } from "@/components/service-provider.tsx";
 import { ActivityLog, Attribution, Card, Shell, cashOf } from "@/components/ui.tsx";
 import { freshPoolMark, parseUsd, pct, usd } from "@/features/buffer/model.ts";
 import { useActions, useBase, useNow, useRollup } from "@/features/buffer/use-buffer.ts";
@@ -17,12 +16,8 @@ function duration(seconds: number) {
 }
 
 export default function Earn() {
-  if (!configured()) return <PracticeAccount earn />;
-  return <Live />;
-}
-
-function Live() {
   const account = useAccount();
+  const service = useService();
   const { data: rollup, error: rollupError, refresh: refreshRollup } = useRollup(account.address);
   const { data: base, error: baseError, refresh: refreshBase } = useBase(account.address);
   const now = useNow(rollup);
@@ -34,7 +29,8 @@ function Live() {
 
   const [percent, setPercent] = useState(100);
   const paused = !!(base?.config && base.config.pause & CONSTANTS.PAUSE_TRADING);
-  const current = !!account.address && !rollupError && !baseError && !!base?.config;
+  // Nothing is sent while the service's fee account is unfunded, or once the account has left the rollup.
+  const current = !!account.address && !rollupError && !baseError && !!base?.config && !service.paused && !base.released;
   const cash = cashOf(rollup, base);
   const pool = rollup?.pool ?? null;
   const board = rollup?.board;
@@ -62,7 +58,7 @@ function Live() {
       <div className="intro">
         <h1>Back the buffers</h1>
         <p className="lede">
-          The pool is the other side of every position. It keeps what buyers give up above their cap and pays what they are protected from. This preview simulates a hedge. The pool remains exposed to losses.
+          The pool is the other side of every position. It keeps what buyers give up above their cap and pays what they are protected from. Nothing hedges it here, so it is exposed to losses.
         </p>
       </div>
       <div className="desk">
@@ -71,7 +67,7 @@ function Live() {
         {(baseError || rollupError) && <p role="alert">Waiting for current balances and limits.</p>}
         {pool && !nav && <p role="status">Waiting for a current pool valuation. Deposits and redemptions will resume when it updates.</p>}
         <div className="row">
-          <span className="muted">Value</span>
+          <span className="muted">Value (model-priced)</span>
           <strong className="num">{nav ? `$${usd(nav.nav)}` : "Unavailable"}</strong>
         </div>
         <div className="row">
@@ -128,19 +124,12 @@ function Live() {
       </div>
       <Card title="What a provider is exposed to" wide>
         <div className="prose" style={{ maxWidth: "none" }}>
+          <p>On devnet the pool is unhedged. Unhedged, the model expects it to lose about 3% per position on average. Test tokens only.</p>
           <p>
-            A backtest on CoinGecko daily closes from 2021 to November 2026, one 30 day position opened every day, found that an unhedged pool loses money in a
-            rising market: on average 1% to 3% of each position. Hedged once a day with a perpetual, the pool kept about 0.3% per position on the two cases
-            offered here (SOL with a 10% buffer, bitcoin with a 5% buffer).
+            That figure is from a backtest on CoinGecko daily closes from 2021 to November 2026, with one 30 day position opened every day: an unhedged pool
+            loses money in a rising market, on average 1% to 3% of each position.
           </p>
-          <p>
-            The edge is thin and the tail is not: the worst single hedged position lost 32% of its size on SOL and 9% on bitcoin, on days when the price gapped
-            past the hedge. Position sizes per asset are limited so that a repeat of that day costs the pool about a tenth of its value.
-          </p>
-          <p>
-            In this preview the hedge is simulated. Nothing is traded and no hedge result reaches the pool, so the pool here is the unhedged one. Treat it as a
-            demonstration, not a place for savings.
-          </p>
+          <p>Treat the pool as a demonstration, not a place for savings.</p>
         </div>
       </Card>
     </Shell>

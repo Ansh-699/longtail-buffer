@@ -1,4 +1,4 @@
-"""Build the practice site from this checkout, including its navigation payloads."""
+"""Build the devnet site from this checkout, including its navigation payloads."""
 import http.client
 import os
 from pathlib import Path
@@ -10,16 +10,35 @@ import time
 
 base = Path(__file__).resolve().parent
 root = base.parents[1]
-routes = ["/", "/buy/SOL", "/buy/BTC", "/buy/TSLA", "/how", "/status", "/earn", "/positions"]
-# Next.js reads dotenv files even when invoked with a clean environment.
-# Explicitly clear public configuration to keep the preview in practice mode.
+routes = ["/", "/buy/SOL", "/buy/BTC", "/how", "/status", "/earn", "/positions"]
+
+
+def settings(path):
+    """The build's public settings: NAME=value lines, nothing but NEXT_PUBLIC_ names."""
+    values = {}
+    for line in path.read_text().splitlines():
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        name, found, value = line.partition("=")
+        name = name.strip()
+        if not found or not name.startswith("NEXT_PUBLIC_"):
+            raise SystemExit(f"{path.name}: only NEXT_PUBLIC_ settings belong in the build, not {name!r}")
+        values[name] = value.strip()
+    return values
+
+
+build = settings(base / "devnet.env")
+for name in ("NEXT_PUBLIC_BUFFER_PROGRAM_ID", "NEXT_PUBLIC_BUFFER_MINT"):
+    if not build.get(name):
+        raise SystemExit(f"devnet.env: {name} is empty; the site cannot be built without it")
+# Next.js reads dotenv files even when invoked with a clean environment. A
+# name set here, even to nothing, is not overridden by one of them, and no
+# secret of the caller's shell reaches the build.
 env = {
     "PATH": os.environ["PATH"], "HOME": os.environ["HOME"],
     "NEXT_TELEMETRY_DISABLED": "1", "CIRCLE_NODE_TOTAL": "2",
-    **{"NEXT_PUBLIC_" + name: "" for name in (
-        "PRIVY_APP_ID", "BUFFER_PROGRAM_ID", "BUFFER_MINT", "MAGICBLOCK_VALIDATOR",
-        "CLUSTER", "L1_RPC_URL", "ER_RPC_URL", "BUFFERD_STATUS_URL", "ENABLE_FAUCET",
-    )},
+    **build,
 }
 next_cli = root / "node_modules/.bin/next"
 subprocess.run([next_cli, "build", "--webpack"], check=True, cwd=root, env=env)
@@ -57,8 +76,10 @@ def capture(folder):
                     if (response.status != 200 or not response.getheader("Content-Type", "").startswith(mime)
                             or len(data) < 1500 or b"NEXT_HTTP_ERROR_FALLBACK" in data):
                         raise ValueError(f"Invalid {suffix} payload for {route}")
-                    if suffix == "html" and b"Practice mode." not in data:
-                        raise ValueError(f"Missing practice disclosure on {route}")
+                    if suffix == "html" and b"Solana devnet" not in data:
+                        raise ValueError(f"Missing the devnet notice on {route}")
+                    if b"Practice mode" in data:
+                        raise ValueError(f"Practice mode in the {suffix} of {route}")
                     path = folder / ((route[1:] or "index") + "." + suffix)
                     path.parent.mkdir(parents=True, exist_ok=True)
                     path.write_bytes(data)
@@ -92,4 +113,4 @@ with tempfile.TemporaryDirectory(dir=base) as stage:
     if destination.exists():
         destination.rename(Path(stage) / "previous")
     public.rename(destination)
-    print(f"Staged {len(routes)} practice pages in {destination}")
+    print(f"Staged {len(routes)} devnet pages in {destination}")

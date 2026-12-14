@@ -5,22 +5,31 @@
  */
 import {
   CONSTANTS,
+  OPCODE,
   exitCeilingAtoms,
   floorAtoms,
   lockAtoms,
+  mark,
   payoff,
   payoffAtoms,
   positionValue,
+  unpaid,
   type AssetPrice,
   type Board,
   type Pool,
   type Position,
   type Quote,
+  type Receipt,
   type Series,
   type SeriesTable,
+  type Ticket,
+  type User,
 } from "@/clients/buffer/src/index.ts";
 
 export const DAY = 86_400;
+
+/** The buffer each listed asset is sold with, in bps: the service quotes one tier per asset. */
+export const BUFFERS = { SOL: 1_000, BTC: 500 } as const;
 
 /** USDC atoms as dollars, two decimals: `1234560000n` -> `"1,234.56"`. */
 export function usd(atoms: bigint | number): string {
@@ -99,13 +108,13 @@ export type Offer =
  * asked to sign.
  */
 export function offer(listing: Listing | null, board: Board | null, tier: number, now: number): Offer {
-  if (!listing || !board) return { ok: false, reason: "No series is open for this term right now." };
+  if (!listing || !board) return { ok: false, reason: "No series is open for buying right now." };
   const price = board.assets[listing.series.asset];
   if (!freshPrice(price, now)) return { ok: false, reason: "Waiting for a fresh price." };
   const quote = listing.quote;
   if (!quote || Math.abs(now - Number(quote.quoteTime)) > CONSTANTS.MAX_QUOTE_AGE) return { ok: false, reason: "Waiting for a fresh cap quote." };
   const capBps = quote.capBps[tier] ?? 0;
-  if (capBps === 0) return { ok: false, reason: "This buffer is not on offer for this asset right now." };
+  if (capBps === 0) return { ok: false, reason: "No series is open for buying right now: the pricing model has no cap to offer for this buffer." };
   return { ok: true, capBps, bufferBps: CONSTANTS.BUFFER_TIERS[tier], slot: listing.slot, expiry: Number(listing.series.expiry) };
 }
 
@@ -157,12 +166,24 @@ export interface PositionView {
   /** The asset's move since the position opened, as a fraction. */
   move: number | null;
   daysLeft: number;
+  /** Unix seconds. */
+  expiry: number;
+  /** Seconds to expiry, never negative. */
+  left: number;
   exitRequested: boolean;
   minOut: bigint;
   /** The most the program lets an early exit pay at the current price. */
   exitCeiling: bigint | null;
-  /** `"open"`, `"fixing"` (the last 30 minutes), `"settling"` or `"returned"` (the fixing failed: principal back). */
-  phase: "open" | "fixing" | "settling" | "returned";
+  /** Prices sampled for the fixing so far, of the `CONSTANTS.MIN_SAMPLES` it needs. */
+  fixN: number;
+  /** The fixing and what this position pays at it, once the series has one. */
+  settled: { price: bigint; payout: bigint } | null;
+  /**
+   * `"open"`, `"fixing"` (the last 30 minutes), `"settling"` (expired, no
+   * fixing yet), `"settled"` (fixed, waiting to be paid into cash) or
+   * `"returned"` (the fixing failed: principal back).
+   */
+  phase: "open" | "fixing" | "settling" | "settled" | "returned";
 }
 
 export function positionView(position: Position, index: number, table: SeriesTable | null, board: Board | null, now: number): PositionView | null {
@@ -176,8 +197,14 @@ export function positionView(position: Position, index: number, table: SeriesTab
   const most = position.notional + lockAtoms(position.notional, position.capBps);
   const value = priced ? positionValue(position, { price: price.price, volBps: price.volBps, fwdBps: price.fwdBps }, now) : null;
   const expiry = Number(position.expiry);
+  const quote = series ? quoteOf(board, position.slot, series) : null;
+  // A series is fixed only after its expiry.
+  const settled =
+    now >= expiry && series?.state === CONSTANTS.SERIES_SETTLED && quote && quote.settlePrice > 0n
+      ? { price: quote.settlePrice, payout: payoffAtoms(quote.settlePrice, position.strike, position.notional, position.bufferBps, position.capBps) }
+      : null;
   const phase =
-    series?.state === CONSTANTS.SERIES_FALLBACK ? "returned" : now >= expiry ? "settling" : now >= expiry - CONSTANTS.FIXING_WINDOW ? "fixing" : "open";
+    series?.state === CONSTANTS.SERIES_FALLBACK ? "returned" : settled ? "settled" : now >= expiry ? "settling" : now >= expiry - CONSTANTS.FIXING_WINDOW ? "fixing" : "open";
   return {
     index,
     asset,
@@ -190,9 +217,13 @@ export function positionView(position: Position, index: number, table: SeriesTab
     bar: value === null ? null : Math.min(Math.max((value - Number(floor)) / Number(most - floor), 0), 1),
     move: priced ? Number(price.price) / Number(position.strike) - 1 : null,
     daysLeft: Math.max(expiry - now, 0) / DAY,
+    expiry,
+    left: Math.max(expiry - now, 0),
     exitRequested: position.state === CONSTANTS.POSITION_EXIT_REQUESTED,
     minOut: position.minOut,
     exitCeiling: priced ? exitCeilingAtoms(position, price.price, now) : null,
+    fixN: quote?.fixN ?? 0,
+    settled,
     phase,
   };
 }
@@ -222,4 +253,93 @@ export function capacity(
   if ((pool.locked + locked) * 10_000n > (pool.cash + pool.locked - fee) * BigInt(limits.utilMaxBps))
     return "The pool would exceed its allocation limit. Try a smaller amount.";
   return null;
+}
+
+/** Time to expiry as a person reads it: days, then hours and minutes, then `mm:ss` in the last hour. */
+export function timeLeft(seconds: number): string {
+  const left = Math.max(Math.floor(seconds), 0);
+  if (left >= DAY) return `${(left / DAY).toFixed(1)} days`;
+  if (left >= 3_600) return `${Math.floor(left / 3_600)} h ${Math.floor((left % 3_600) / 60)} min`;
+  return `${String(Math.floor(left / 60)).padStart(2, "0")}:${String(left % 60).padStart(2, "0")}`;
+}
+
+/**
+ * Why `ReleaseAccount` and `CloseAccount` would refuse this account, or
+ * `null` when it can be closed: no cash, no positions, no pool shares,
+ * every withdrawal paid and nothing the next checkpoint still has to write.
+ */
+export function closeBlocked(user: User | null, receipt: Receipt | null, ticket: Ticket | null, cash: bigint | null): string | null {
+  if (!receipt) return "There is no account to close.";
+  if (!user || !ticket || cash === null) return "Waiting for your rollup account.";
+  if (user.positions.some((p) => p.state !== CONSTANTS.POSITION_EMPTY)) return "Exit or settle every position first.";
+  if (user.lpShares > 0n) return "Redeem your pool shares first.";
+  if (cash !== 0n) return "Withdraw your cash first.";
+  if (unpaid(receipt, ticket) > 0n) return "A withdrawal is still on its way to your wallet.";
+  if (user.flags & CONSTANTS.USER_DIRTY || user.cash !== 0n || ticket.requestedTotal !== user.withdrawDebitedTotal) return "Waiting for the next checkpoint to record the empty account.";
+  return null;
+}
+
+const OPCODE_LABELS: Record<number, string> = {
+  [OPCODE.OPEN_ACCOUNT]: "Account opened",
+  [OPCODE.DEPOSIT]: "Deposit",
+  [OPCODE.BUY]: "Buy",
+  [OPCODE.REQUEST_EXIT]: "Exit requested",
+  [OPCODE.CANCEL_EXIT]: "Exit cancelled",
+  [OPCODE.FILL_EXIT]: "Exit filled",
+  [OPCODE.SETTLE_POSITION]: "Position settled",
+  [OPCODE.LP_DEPOSIT]: "Added to the pool",
+  [OPCODE.LP_REQUEST_REDEEM]: "Redemption requested",
+  [OPCODE.LP_REDEEM]: "Redeemed from the pool",
+  [OPCODE.CHECKPOINT_USER]: "Checkpoint",
+  [OPCODE.REQUEST_WITHDRAWAL]: "Withdrawal requested",
+  [OPCODE.PAY_WITHDRAWAL]: "Withdrawal paid",
+  [OPCODE.COLLECT_FEES]: "Fees collected",
+  [OPCODE.DONATE]: "Donation to the pool",
+  [OPCODE.RELEASE_ACCOUNT]: "Account released",
+  [OPCODE.CLOSE_ACCOUNT]: "Account closed",
+};
+
+/** What a transaction did, from the first data byte of each of the program's instructions in it. */
+export function opcodeLabel(opcodes: readonly number[]): string {
+  const names = [...new Set(opcodes.map((code) => OPCODE_LABELS[code] ?? `Instruction ${code}`))];
+  return names.length ? names.join(", ") : "Transaction";
+}
+
+// Same zero-drift Black-76 price test as pricing::cap, searching whole 10 bp increments.
+export function modelCap(vol: number, days: number, bufferBps: number) {
+  const margin = Math.max(0.1, 0.15 * vol);
+  let lo = 0, hi = 1001;
+  while (hi - lo > 1) {
+    const mid = (lo + hi) >> 1;
+    const feasible = [vol - margin, vol, vol + margin].every(sigma =>
+      mark(1, bufferBps / 10000, mid / 1000, sigma, 0, days / 365) <= 1 - 0.0045);
+    if (feasible) lo = mid;
+    else hi = mid;
+  }
+  return lo >= 20 ? lo * 10 : 0;
+}
+
+// The program floors the payout, so a size rounded up by one atom can exceed the loss budget.
+export function sizeForLoss(loss: bigint, buffer: number, cash: bigint) {
+  if (loss < 0n || cash < 0n || !Number.isInteger(buffer) || buffer < 0 || buffer >= 10000) throw Error("Invalid risk limit.");
+  const size = loss * 10000n / BigInt(10000 - buffer);
+  return (size < cash ? size : cash) / 10000n * 10000n;
+}
+
+// Use earlier peaks and troughs only. These are samples, not intraday extremes.
+export function swings(points: readonly (readonly [number, number])[]) {
+  if (points.length < 2) return [];
+  let low = points[0], high = low, last = -1;
+  let fall = { move: 0, from: 0, to: 0 }, rise = fall;
+  for (const [time, value] of points) {
+    if (!Number.isSafeInteger(time) || time <= last || time > 8.64e15 || !Number.isFinite(value) || value <= 0) return [];
+    last = time;
+    const down = (value / high[1] - 1) * 100;
+    const up = (value / low[1] - 1) * 100;
+    if (down < fall.move) fall = { move: down, from: high[0], to: time };
+    if (up > rise.move) rise = { move: up, from: low[0], to: time };
+    if (value > high[1]) high = [time, value];
+    if (value < low[1]) low = [time, value];
+  }
+  return [fall, rise].filter(s => Number.isFinite(s.move) && Math.abs(s.move) >= 0.005);
 }

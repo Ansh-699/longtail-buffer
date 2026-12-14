@@ -4,7 +4,7 @@ import { address, getAddressEncoder } from "@solana/kit";
 import { TOKEN_PROGRAM_ID } from "rollup-kit-web";
 import { payoutBalance } from "./chain.ts";
 
-import { CONSTANTS, decodeBoard, decodeSeriesTable, decodeUser, type Board, type Position, type SeriesTable } from "@/clients/buffer/src/index.ts";
+import { CONSTANTS, OPCODE, decodeBoard, decodeReceipt, decodeSeriesTable, decodeTicket, decodeUser, mark, payoffAtoms, type Board, type Position, type SeriesTable } from "@/clients/buffer/src/index.ts";
 import * as model from "./model.ts";
 
 // The accounts of a real LiteSVM run (see clients/buffer/test/fixtures.test.ts).
@@ -99,7 +99,7 @@ describe("what can be bought", () => {
     const listing = model.listingFor(model.buyable(t, b, 0, now), 30);
     const reason = (o: model.Offer) => (o.ok ? "" : o.reason);
     // A tier the quoter does not sell.
-    expect(reason(model.offer(listing, b, 0, now))).toMatch(/not on offer/);
+    expect(reason(model.offer(listing, b, 0, now))).toMatch(/No series is open for buying right now: the pricing model has no cap/);
     // A price older than 10 s, a quote older than 30 s.
     expect(reason(model.offer(listing, b, 1, now + 9))).toMatch(/fresh price/);
     const fresh = { ...b, assets: [{ ...b.assets[0], publishTime: BigInt(now + 26) }, ...b.assets.slice(1)] };
@@ -109,7 +109,7 @@ describe("what can be bought", () => {
     const stale = model.listingFor(model.buyable(t, other, 0, now), 30);
     expect(stale?.quote).toBeNull();
     expect(reason(model.offer(stale, other, 1, now))).toMatch(/cap quote/);
-    expect(reason(model.offer(null, b, 1, now))).toMatch(/No series/);
+    expect(reason(model.offer(null, b, 1, now))).toBe("No series is open for buying right now.");
     // Past its buying window a series is not listed for sale.
     expect(model.buyable(t, b, 0, now + model.DAY)).toEqual([]);
     expect(model.buyable(null, b, 0, now)).toEqual([]);
@@ -161,7 +161,18 @@ describe("positions", () => {
     const phase = (now: number, t = table) => model.positionView(position, 1, t, board, now)?.phase;
     expect(phase(expiry - CONSTANTS.FIXING_WINDOW - 1)).toBe("open");
     expect(phase(expiry - CONSTANTS.FIXING_WINDOW)).toBe("fixing");
-    expect(phase(expiry)).toBe("settling");
+    // The fixture's series was fixed at its strike: once expired, the position says what it pays.
+    const fixed = model.positionView(position, 1, table, board, expiry)!;
+    expect(fixed.phase).toBe("settled");
+    expect(fixed.fixN).toBe(CONSTANTS.MIN_SAMPLES);
+    expect(fixed.settled).toEqual({ price: position.strike, payout: position.notional });
+    const up = { ...board, quotes: board.quotes.map((q, i) => (i === position.slot ? { ...q, settlePrice: position.strike * 151n / 150n } : q)) };
+    expect(model.positionView(position, 1, table, up, expiry)?.settled?.payout).toBe(payoffAtoms(151n, 150n, position.notional, position.bufferBps, position.capBps));
+    // Expired with no fixing yet.
+    const sampling = { ...table, series: table.series.map((s, i) => (i === position.slot ? { ...s, state: CONSTANTS.SERIES_SAMPLING } : s)) };
+    expect(phase(expiry, sampling)).toBe("settling");
+    expect(model.positionView(position, 1, sampling, board, expiry)?.settled).toBeNull();
+    expect(model.positionView(position, 1, table, board, expiry - 100)?.left).toBe(100);
     const fellBack = { ...table, series: table.series.map((s, i) => (i === position.slot ? { ...s, state: CONSTANTS.SERIES_FALLBACK } : s)) };
     expect(phase(expiry + 5, fellBack)).toBe("returned");
     expect(model.positionView({ ...position, state: CONSTANTS.POSITION_EMPTY }, 1, table, board, 0)).toBeNull();
@@ -185,5 +196,66 @@ describe("positions", () => {
     expect(model.exitFloor({ ...view, value: 500e6 }, 0)).toBe(view.exitCeiling);
     expect(model.exitFloor({ ...view, phase: "fixing" }, 50)).toBeNull();
     expect(model.exitFloor({ ...view, value: null }, 50)).toBeNull();
+  });
+});
+
+describe("time, closing and history", () => {
+  it("says the time left in days, then hours, then minutes and seconds", () => {
+    expect(model.timeLeft(29.5 * model.DAY)).toBe("29.5 days");
+    expect(model.timeLeft(5 * 3_600 + 12 * 60 + 59)).toBe("5 h 12 min");
+    expect(model.timeLeft(3_599)).toBe("59:59");
+    expect(model.timeLeft(61)).toBe("01:01");
+    expect(model.timeLeft(-4)).toBe("00:00");
+  });
+
+  it("lets an account close only when the program would", () => {
+    const receipt = decodeReceipt(bytes("receipt"));
+    const ticket = decodeTicket(bytes("ticket"));
+    const none = { ...user.positions[0], state: CONSTANTS.POSITION_EMPTY };
+    const empty = { ...user, cash: 0n, lpShares: 0n, flags: 0, positions: user.positions.map(() => none), withdrawDebitedTotal: ticket.requestedTotal };
+    const paid = { ...receipt, paidTotal: ticket.requestedTotal };
+    expect(model.closeBlocked(empty, paid, ticket, 0n)).toBeNull();
+    expect(model.closeBlocked(empty, null, ticket, 0n)).toMatch(/no account/);
+    expect(model.closeBlocked(null, paid, ticket, null)).toMatch(/rollup account/);
+    expect(model.closeBlocked({ ...empty, positions: user.positions }, paid, ticket, 0n)).toMatch(/position/);
+    expect(model.closeBlocked({ ...empty, lpShares: 1n }, paid, ticket, 0n)).toMatch(/pool shares/);
+    expect(model.closeBlocked(empty, paid, ticket, 1n)).toMatch(/Withdraw your cash/);
+    expect(model.closeBlocked(empty, paid, { ...ticket, requestedTotal: ticket.requestedTotal + 5n }, 0n)).toMatch(/on its way/);
+    expect(model.closeBlocked({ ...empty, flags: CONSTANTS.USER_DIRTY }, paid, ticket, 0n)).toMatch(/checkpoint/);
+    // Cash due is nothing, but the account itself has not been brought level yet.
+    expect(model.closeBlocked({ ...empty, cash: 3n }, paid, ticket, 0n)).toMatch(/checkpoint/);
+  });
+
+  it("names a transaction by the program's opcodes in it", () => {
+    expect(model.opcodeLabel([OPCODE.BUY])).toBe("Buy");
+    expect(model.opcodeLabel([OPCODE.FINALIZE, OPCODE.SETTLE_POSITION, OPCODE.SETTLE_POSITION])).toBe(`Instruction ${OPCODE.FINALIZE}, Position settled`);
+    expect(model.opcodeLabel([OPCODE.RELEASE_ACCOUNT])).toBe("Account released");
+    expect(model.opcodeLabel([])).toBe("Transaction");
+  });
+});
+
+describe("the calculator", () => {
+  it("quotes the highest step that covers the edge across the stress band", () => {
+    expect(model.modelCap(.1, 7, 2000)).toBe(0);
+    const cap = model.modelCap(.8, 30, 1000);
+    const feasible = (bps: number) => [.68, .8, .92].every(v => mark(1, .1, bps / 10000, v, 0, 30 / 365) <= .9955);
+    expect(cap).toBeGreaterThanOrEqual(200);
+    expect(feasible(cap)).toBe(true);
+    expect(feasible(cap + 10)).toBe(false);
+  });
+
+  it("limits a zero-price loss down to one atom and never uses a future peak", () => {
+    for (const buffer of [500, 1000, 2000]) {
+      for (const budget of [0n, 1n, 19_234_567n, 45_000_000n, 20_000_000_000n]) {
+        const cash = 1000n * USDC + 1n;
+        const amount = model.sizeForLoss(budget, buffer, cash);
+        const loss = (n: bigint) => n - payoffAtoms(0n, 1n, n, buffer, 1000);
+        expect(amount <= cash && loss(amount) <= budget).toBe(true);
+        expect(amount + 10000n > cash || loss(amount + 10000n) > budget).toBe(true);
+      }
+    }
+    const points = [[1, 100], [2, 50], [3, 150], [4, 120]] as [number, number][];
+    expect(model.swings(points)).toEqual([{ move: -50, from: 1, to: 2 }, { move: 200, from: 2, to: 3 }]);
+    expect(model.swings(points.reverse())).toEqual([]);
   });
 });

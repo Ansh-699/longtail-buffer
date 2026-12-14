@@ -2,11 +2,10 @@
 
 import { useEffect, useRef, useState } from "react";
 
-import type { PracticeAsset } from "@/features/buffer/practice.ts";
-import { xStockMonogram } from "./coin.tsx";
+import type { AssetInfo } from "@/clients/buffer/src/index.ts";
 
 type Context = CanvasRenderingContext2D;
-type Metal = PracticeAsset["symbol"];
+type Metal = AssetInfo["symbol"];
 const { PI, sin, cos } = Math;
 const TAU = PI * 2;
 const WIDTH = 620;
@@ -147,7 +146,6 @@ const gold = ["#974313", "#ffffda", "#ffe281", "#af5412", "#ffb132", "#ffffc5", 
 // reflection. Columns of the matrix are the projected radial and normal axes.
 function coin(ctx: Context, metal: Metal, yaw: number, pitch: number, roll: number, light: number) {
   const btc = metal === "BTC";
-  const stock = metal === "TSLA";
   const finish = btc ? gold : silver;
   const c = cos(yaw), s = sin(yaw), lift = sin(pitch);
   const front = new DOMMatrix([c, 0, s * lift, cos(pitch), 0, 0]);
@@ -190,9 +188,8 @@ function coin(ctx: Context, metal: Metal, yaw: number, pitch: number, roll: numb
   disc(124, gradient(ctx, -22, -132, 85, 115, finish));
   disc(121, gradient(ctx, shift - 112, -83, shift + 97, 106, btc
     ? ["#ffdb72", "#ffb422", "#d27207", "#ec8b0d", "#ffcc4f"]
-    : stock ? ["#e76971", "#bf223c", "#870d29", "#ab1935", "#eb5c6d"]
     : ["#456569", "#263b40", "#0e1c22", "#08151b", "#253e40"]));
-  ctx.fillStyle = btc ? "#ffedb5aa" : stock ? "#ffecebc9" : "#98bab9a8";
+  ctx.fillStyle = btc ? "#ffedb5aa" : "#98bab9a8";
   const inset = new Path2D();
   inset.arc(0, 0, 107, 0, TAU);
   ctx.strokeStyle = ctx.fillStyle;
@@ -202,7 +199,7 @@ function coin(ctx: Context, metal: Metal, yaw: number, pitch: number, roll: numb
     ctx.rotate(TAU / 120);
     ctx.fillRect(-.6, -116, 1.2, i % 5 === 0 ? 6 : 3);
   }
-  const emblem = new Path2D(btc ? bitcoin : stock ? xStockMonogram : bars);
+  const emblem = new Path2D(btc ? bitcoin : bars);
   ctx.lineJoin = "round";
   ctx.translate(dx * .18, dy * .18);
   paint(ctx, emblem, btc ? "#803806" : "#071317", btc ? "#8c390c" : "#15282b", 2.5);
@@ -211,7 +208,6 @@ function coin(ctx: Context, metal: Metal, yaw: number, pitch: number, roll: numb
   ctx.translate(-dx * .09, -dy * .09);
   paint(ctx, emblem, gradient(ctx, -48, 73, 55, -65, btc
     ? ["#fffed9", "#ffc767", "#ffffef", "#fff6ab"]
-    : stock ? ["#f0cccc", "#fff5f2", "#ffffff", "#d9bfc2", "#ffffff"]
     : ["#9951ff", "#ac70ff", "#8facff", "#42f5cf", "#24ff9e"]), "#ffffffa8", 1.1);
   ctx.restore();
 }

@@ -37,27 +37,29 @@ it("rejects stale, incomplete, out-of-order, gapped and invalid market charts", 
 });
 
 it("keeps credentials at the fixed origin, merges requests and excludes stale or unavailable assets", async () => {
-  const { quotes } = await import("../deploy/cloudflare/market.ts");
+  const { quotes, chart } = await import("../deploy/cloudflare/market.ts");
   const clock = vi.spyOn(Date, "now").mockReturnValue(now);
   const api = vi.fn(async (url: string, init: RequestInit) => {
-    if (url.includes("tesla-xstock/")) return new Response(null, {status: 503});
+    if (url.includes("bitcoin/")) return new Response(null, {status: 503});
     if (url.includes("simple/price")) return Response.json({
       solana: {usd: 149.5830177, last_updated_at: now / 1000},
-      bitcoin: {usd: 100_000, last_updated_at: now / 1000 - 181},
-      "tesla-xstock": {usd: 400, last_updated_at: now / 1000},
+      bitcoin: {usd: 100_000, last_updated_at: now / 1000},
       secret: new Headers(init.headers).get("x-cg-pro-api-key"),
     });
     return Response.json({ prices: series() });
   });
   vi.stubGlobal("fetch",api);
   expect((await quotes()).status).toBe(503);
+  expect(await chart("SOL")).toBeNull();
   expect(api).not.toHaveBeenCalled();
   const responses = await Promise.all([quotes("test-secret"),quotes("test-secret")]);
   const cached = await quotes("test-secret");
-  expect(api).toHaveBeenCalledTimes(4);
+  // One spot request and one history per asset. Tesla is no longer asked for.
+  expect(api).toHaveBeenCalledTimes(3);
   for (const [url, init] of api.mock.calls) {
     expect(url).toMatch(/^https:\/\/pro-api\.coingecko\.com\/api\/v3\//);
     expect(url).not.toContain("test-secret");
+    expect(url).not.toContain("tesla");
     expect(new Headers(init.headers).get("x-cg-pro-api-key")).toBe("test-secret");
     expect(init.redirect).toBe("manual");
   }
@@ -70,8 +72,40 @@ it("keeps credentials at the fixed origin, merges requests and excludes stale or
     expect(body.attribution).toContain("CoinGecko");
     expect(JSON.stringify(body)).not.toContain("test-secret");
   }
+  // The chart comes out of what the quotes already hold: no request of its own.
+  const sol = await chart("sol", "test-secret");
+  expect(sol).toEqual({ asset: "SOL", points: series().filter((_, i) => i % 24 === 0), volBps: Math.round(100 * Math.sqrt(8760)), attribution: "Data by CoinGecko API (https://www.coingecko.com/en/api)" });
+  expect(await chart("BTC", "test-secret")).toBeNull();
+  expect(await chart("TSLA", "test-secret")).toBeUndefined();
+  expect(api).toHaveBeenCalledTimes(3);
   clock.mockReturnValue(now + 181_000);
   expect((await quotes("test-secret")).status).toBe(503);
-  // New spot and retry of failed TSLA only, both valid histories are still cached.
-  expect(api).toHaveBeenCalledTimes(6);
+  // New spot and retry of the failed BTC history only: the valid SOL history is still cached.
+  expect(api).toHaveBeenCalledTimes(5);
+});
+
+it("answers the chart route from the cache, and only for listed assets", async () => {
+  const { chartGet } = await import("./reads.ts");
+  vi.spyOn(Date, "now").mockReturnValue(now);
+  const api = vi.fn(async () => Response.json({ prices: series() }));
+  vi.stubGlobal("fetch", api);
+  const first = await chartGet("SOL", { COINGECKO_API_KEY: "test-secret" });
+  expect(first.status).toBe(200);
+  expect(first.headers.get("cache-control")).toBe("public, max-age=60, s-maxage=60");
+  const body = await first.json();
+  expect(body).toMatchObject({ asset: "SOL", volBps: Math.round(100 * Math.sqrt(8760)), attribution: "Data by CoinGecko API (https://www.coingecko.com/en/api)" });
+  expect(body.points).toHaveLength(31);
+  for (let i = 0; i < 5; i++) expect((await chartGet("SOL", { COINGECKO_API_KEY: "test-secret" })).status).toBe(200);
+  expect(api).toHaveBeenCalledTimes(1);
+  expect(JSON.stringify(body)).not.toContain("test-secret");
+  const unknown = await chartGet("TSLA", { COINGECKO_API_KEY: "test-secret" });
+  expect([unknown.status, await unknown.json()]).toEqual([404, { error: "Unknown asset." }]);
+  // Without a key this deployment cannot ask (503); with one, a provider that fails is the one that did not answer (502).
+  const none = await chartGet("BTC", {});
+  expect([none.status, await none.json()]).toEqual([503, { error: "Charts are not configured.", points: [] }]);
+  expect(api).toHaveBeenCalledTimes(1);
+  api.mockImplementation(async () => new Response(null, { status: 500 }));
+  const away = await chartGet("BTC", { COINGECKO_API_KEY: "test-secret" });
+  expect([away.status, await away.json()]).toEqual([502, { error: "No chart right now.", points: [] }]);
+  expect(api).toHaveBeenCalledTimes(2);
 });

@@ -1,15 +1,17 @@
 /** Reads and writes: Solana for custody, the rollup for everything else. */
-import { address, createDefaultRpcTransport, createSolanaRpcFromTransport, isJsonRpcPayload, getAddressDecoder, type Address, type Instruction } from "@solana/kit";
+import { address, createDefaultRpcTransport, createSolanaRpcFromTransport, getAddressDecoder, getBase58Encoder, isJsonRpcPayload, signature as toSignature, type Address, type Instruction } from "@solana/kit";
 import { buildTransaction, confirmSignature, execute, fetchAccounts, TOKEN_PROGRAM_ID, tryDecode, view, type Executed, type SigningWallet } from "rollup-kit-web";
 
 import * as buffer from "@/clients/buffer/src/index.ts";
 import { BUFFER_CONFIG, chain, configured } from "./config.ts";
+import { opcodeLabel } from "./model.ts";
 
-// A stalled account read must release the poll loop. Leave transaction timeouts to execute().
+// A stalled read must release the poll loop. Leave transaction timeouts to execute().
+const READS = new Set(["getMultipleAccounts", "getSignaturesForAddress", "getTransaction"]);
 function rpc(url: string) {
   const send = createDefaultRpcTransport({ url });
   return createSolanaRpcFromTransport(request => {
-    if (!isJsonRpcPayload(request.payload) || request.payload.method !== "getMultipleAccounts") return send(request);
+    if (!isJsonRpcPayload(request.payload) || !READS.has(request.payload.method)) return send(request);
     const timeout = AbortSignal.timeout(8000);
     return send({ ...request, signal: request.signal ? AbortSignal.any([request.signal, timeout]) : timeout });
   });
@@ -35,6 +37,13 @@ export interface Base {
   receipt: buffer.Receipt | null;
   /** Roles, fees and limits; read on each poll. */
   config: buffer.Config | null;
+  /**
+   * `ReleaseAccount` has handed the user account and the ticket back to
+   * Solana: nothing more can be done with them in the rollup, and
+   * `CloseAccount` is what is left. Always false in local mode, where
+   * there is no rollup to leave.
+   */
+  released: boolean;
 }
 
 /** The canonical address is requested by fetchBase. Check the SPL account
@@ -53,15 +62,17 @@ export async function fetchBase(owner: string | null): Promise<Base> {
   const keys: string[] = [p.pdas.config];
   if (owner) {
     const user = await p.user(address(owner));
-    keys.push(user.receipt, await p.token(address(owner)));
+    keys.push(user.receipt, await p.token(address(owner)), user.user, user.ticket);
   }
-  const [config, receipt, token] = await fetchAccounts(l1, keys);
+  const [config, receipt, token, user, ticket] = await fetchAccounts(l1, keys);
   const balance = payoutBalance(token, p.mint, owner);
   return {
     usdc: balance ?? 0n,
     payoutReady: balance !== null,
     receipt: tryDecode(receipt, buffer.decodeReceipt),
     config: tryDecode(config, buffer.decodeConfig),
+    // A delegated account is owned by the delegation program on Solana.
+    released: p.rollup && !!receipt && user?.owner === p.program && ticket?.owner === p.program,
   };
 }
 
@@ -107,6 +118,42 @@ export async function fetchRollup(owner: string | null): Promise<Rollup> {
   };
 }
 
+/** One transaction that touched the viewer's account in the rollup. */
+export interface ChainEvent {
+  signature: string;
+  /** Unix seconds; `null` when the rollup did not say. */
+  time: number | null;
+  failed: boolean;
+  /** What it did, from the program's opcodes in it. */
+  label: string;
+}
+
+// A landed transaction never changes, so each is read once.
+const described = new Map<string, string>();
+
+/** The last 15 rollup transactions naming `owner`'s account, newest first. */
+export async function fetchActivity(owner: string): Promise<ChainEvent[]> {
+  const p = await program();
+  const { user } = await p.user(address(owner));
+  const history = await er.getSignaturesForAddress(user, { limit: 15, commitment: "confirmed" }).send();
+  const out: ChainEvent[] = [];
+  // One at a time: the public endpoint limits bursts.
+  for (const item of history) {
+    let label = described.get(item.signature);
+    if (label === undefined) {
+      const found = await er.getTransaction(toSignature(item.signature), { encoding: "json", maxSupportedTransactionVersion: 0, commitment: "confirmed" }).send().catch(() => null);
+      if (found) {
+        const { accountKeys, instructions } = found.transaction.message;
+        const opcodes = instructions.filter((ix) => accountKeys[ix.programIdIndex] === p.program).map((ix) => getBase58Encoder().encode(ix.data)[0]);
+        label = opcodeLabel(opcodes.filter((code) => code !== undefined));
+        described.set(item.signature, label);
+      }
+    }
+    out.push({ signature: item.signature, time: item.blockTime === null ? null : Number(item.blockTime), failed: item.err !== null, label: label ?? "Transaction" });
+  }
+  return out;
+}
+
 const explain = (failure: unknown) => buffer.explain(failure)?.message ?? null;
 
 /** Sends rollup instructions signed and paid by the wallet. */
@@ -117,7 +164,7 @@ export function sendRollup(wallet: SigningWallet, instructions: readonly Instruc
 const toBase64 = (bytes: Uint8Array) => btoa(Array.from(bytes, (b) => String.fromCharCode(b)).join(""));
 
 let relayerCache: Address | null = null;
-/** The relayer's address: it pays the fee and the rent of mainnet transactions. */
+/** The relayer's address: it pays the fee and the rent of the Solana transactions it accepts. */
 export async function relayer(): Promise<Address> {
   if (relayerCache) return relayerCache;
   const response = await fetch("/api/relay");
@@ -127,24 +174,29 @@ export async function relayer(): Promise<Address> {
 }
 
 /**
- * Sends mainnet instructions through the relayer: the wallet signs a
+ * Sends Solana instructions through the relayer: the wallet signs a
  * transaction the relayer pays for, and the relayer adds its signature if
- * the transaction is one it accepts (this program's OpenAccount and
- * Deposit, for the signed-in user's own wallet).
+ * the transaction is one it accepts for that wallet (open and deposit, a
+ * deposit, or closing the account). A browser wallet's signature is its
+ * proof; `token` is the access token of an email login, sent only when
+ * there is one. A refusal's sentence is shown as the relayer wrote it.
  */
 export async function sendRelayed(wallet: SigningWallet, token: string | null, build: (payer: Address) => Promise<Instruction[]>): Promise<Executed> {
   if (!wallet.address) throw new Error("The wallet is not ready to sign yet.");
-  if (!token) throw new Error("Sign in again to continue.");
   const payer = await relayer();
   const started = performance.now();
   const unsigned = await buildTransaction(l1, payer, await build(payer));
   const signed = await wallet.signTransaction(unsigned, chain());
+  const headers: Record<string, string> = { "content-type": "application/json" };
+  if (token) headers.authorization = `Bearer ${token}`;
   const response = await fetch("/api/relay", {
     method: "POST",
-    headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+    headers,
     body: JSON.stringify({ transaction: toBase64(signed) }),
   });
   const body = (await response.json().catch(() => ({}))) as { signature?: string; error?: string };
+  // 202 without a signature: an identical transaction is still being sent by an earlier request.
+  if (response.status === 202 && !body.signature) throw new Error("This transaction is already being sent. Wait a minute and check your account before signing again.");
   if (!response.ok || !body.signature) throw new Error(body.error ?? `The relayer refused the transaction (HTTP ${response.status}).`);
   return confirmSignature(l1, body.signature, { started, explain });
 }

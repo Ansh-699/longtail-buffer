@@ -1,5 +1,5 @@
 // Fixed origin and paths. No client parameters or headers reach the provider.
-const ids = { SOL: "solana", BTC: "bitcoin", TSLA: "tesla-xstock" };
+const ids = { SOL: "solana", BTC: "bitcoin" };
 const hour = 3_600_000;
 type Bar = [number, number];
 export type Quote = { price: number; asOf: number; volBps: number; through: number; points: Bar[] };
@@ -58,23 +58,31 @@ async function cached<T>(name: string, ttl: number, read: () => Promise<T>): Pro
   try { return await task; } finally { pending.delete(name); }
 }
 
+const attribution = "Data by CoinGecko API (https://www.coingecko.com/en/api)";
+
+const read = async (key: string, path: string) => {
+  const response = await fetch("https://pro-api.coingecko.com/api/v3/" + path, {
+    headers: { "x-cg-pro-api-key": key, accept: "application/json" },
+    redirect: "manual", cache: "no-store", signal: AbortSignal.timeout(8000),
+  });
+  if (!response.ok) throw Error("Market unavailable");
+  return response.json();
+};
+
+// Thirty days of one asset, kept for 30 minutes. `quotes` and `chart` share it.
+const month = (symbol: keyof typeof ids, key: string) => cached(symbol, 1800, async () =>
+  history((await read(key, "coins/" + ids[symbol] + "/market_chart?vs_currency=usd&days=30&interval=hourly&precision=full")).prices, Date.now())
+);
+
 export async function quotes(key?: string) {
   const market: Market = {};
-  const reply = () => Response.json({ market, attribution: "Data by CoinGecko API (https://www.coingecko.com/en/api)" }, {
+  const reply = () => Response.json({ market, attribution }, {
     status: Object.keys(market).length ? 200 : 503, headers: { "Cache-Control": "no-store, no-transform" },
   });
   if (!key) return reply();
-  const read = async (path: string) => {
-    const response = await fetch("https://pro-api.coingecko.com/api/v3/" + path, {
-      headers: { "x-cg-pro-api-key": key, accept: "application/json" },
-      redirect: "manual", cache: "no-store", signal: AbortSignal.timeout(8000),
-    });
-    if (!response.ok) throw Error("Market unavailable");
-    return response.json();
-  };
   const symbols = Object.keys(ids) as (keyof typeof ids)[];
   const spot = cached("spot", 75, async () => {
-    const data = await read("simple/price?ids=" + Object.values(ids).join(",") + "&vs_currencies=usd&include_last_updated_at=true&precision=full");
+    const data = await read(key, "simple/price?ids=" + Object.values(ids).join(",") + "&vs_currencies=usd&include_last_updated_at=true&precision=full");
     return symbols.map(symbol => {
       const row = data?.[ids[symbol]];
       const price = Math.round(row?.usd * 1e6);
@@ -83,13 +91,21 @@ export async function quotes(key?: string) {
     });
   });
   await Promise.allSettled(symbols.map(async (symbol, i) => {
-    const [spots, chart] = await Promise.all([spot, cached(symbol, 1800, async () =>
-      history((await read("coins/" + ids[symbol] + "/market_chart?vs_currency=usd&days=30&interval=hourly&precision=full")).prices, Date.now())
-    )]);
+    const [spots, chart] = await Promise.all([spot, month(symbol, key)]);
     const row = spots?.[i];
     const now = Date.now();
     if (row && chart && chart.through >= now - 3 * hour && row.asOf * 1000 >= now - 180_000 && row.asOf * 1000 <= now + 30_000)
       market[symbol] = { ...row, ...chart };
   }));
   return reply();
+}
+
+// One asset's daily points and volatility, from the same 30-minute entry
+// `quotes` fills: whichever route asks first reads the provider, once.
+// Undefined for an asset that is not listed, null when there is no data.
+export async function chart(symbol: string, key?: string) {
+  const asset = (Object.keys(ids) as (keyof typeof ids)[]).find(name => name === symbol.toUpperCase());
+  if (!asset) return undefined;
+  const kept = key ? await month(asset, key) : null;
+  return kept && kept.through >= Date.now() - 3 * hour ? { asset, points: kept.points, volBps: kept.volBps, attribution } : null;
 }

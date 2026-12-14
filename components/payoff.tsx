@@ -1,11 +1,11 @@
 "use client";
 
 import { useId, useState } from "react";
-import { payoff, payoffAtoms } from "@/clients/buffer/src/index.ts";
-import { payoffCurve, pct, usd } from "@/features/buffer/model.ts";
-import { usePractice } from "./practice-provider.tsx";
-import { Attribution, utc } from "./ui.tsx";
-import { modelCap } from "@/features/buffer/practice.ts";
+import { payoff, payoffAtoms, type AssetInfo } from "@/clients/buffer/src/index.ts";
+import { BUFFER_CONFIG } from "@/features/buffer/config.ts";
+import { freshPrice, modelCap, payoffCurve, pct, swings, usd } from "@/features/buffer/model.ts";
+import { useChart, useNow, useRollup } from "@/features/buffer/use-buffer.ts";
+import { Attribution } from "./ui.tsx";
 
 export function PayoffDiagram({ bufferBps, capBps, move = 0 }: { bufferBps: number; capBps: number; move?: number }) {
   const gradientId = useId();
@@ -68,40 +68,79 @@ export function Scenario({symbol, buffer, cap, amount, move, change, strike, set
   </div>;
 }
 
+const day = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", timeZone: "UTC" });
+
+/** The largest fall and rise in a price history, each a button that sets the scenario to it. */
+export function Swings({ points, move, change }: { points: readonly (readonly [number, number])[]; move: number; change: (x: number) => void }) {
+  const history = swings(points);
+  if (history.length === 0) return null;
+  return <section className="swings" aria-label="Recent price moves">
+    <h3>What if a recent move repeats?</h3>
+    <p className="muted">The largest fall and rise in the last 30 days of daily price samples. Try the nearest whole percent at expiry. The same move could take longer or never happen.</p>
+    <div className="pair">{history.map(({ move: swing, from, to }) => {
+      const rounded = Math.round(swing);
+      const inRange = Math.abs(rounded) <= 100;
+      return <button className="quiet" key={from + ":" + to} aria-pressed={inRange && rounded === move} disabled={!inRange} onClick={() => change(rounded)}>
+        <span>{day.format(from)} – {day.format(to)}</span>
+        <strong>{swing > 0 ? "+" : ""}{swing.toFixed(2)}%</strong>
+        <span>{inRange ? "Try " + (rounded > 0 ? "+" : "") + rounded + "%" : "Outside slider range"}</span>
+      </button>;
+    })}</div>
+  </section>;
+}
+
+/** The sentence under every price the service posted. */
+export function Posted({ age }: { age: number }) {
+  return <>posted {Math.max(age, 0)} s ago by the service; the source quote can be up to 2 minutes old</>;
+}
+
+/**
+ * The calculator on the explainer page. Volatility is the figure the
+ * service last posted to the board in the rollup; the slider substitutes
+ * the reader's own.
+ */
 export function Compare() {
-  const practice = usePractice();
-  const [asset, setAsset] = useState<"SOL" | "BTC" | "TSLA">("SOL");
-  const [custom, setCustom] = useState<number | null>(practice ? null : 80);
-  const tick = practice?.market[asset];
-  const vol = custom ?? (tick ? tick.volBps / 100 : null);
+  const { data: rollup, error } = useRollup(null);
+  const now = useNow(rollup);
+  const [asset, setAsset] = useState<AssetInfo["symbol"]>("SOL");
+  const [custom, setCustom] = useState<number | null>(null);
   const [days, setDays] = useState(30);
   const [buffer, setBuffer] = useState(1000);
   const [move, setMove] = useState(-20);
+  const chart = useChart(asset);
+  const index = BUFFER_CONFIG.assets.find(a => a.symbol === asset)?.index ?? 0;
+  const entry = error ? undefined : rollup?.board?.assets[index];
+  const posted = entry && entry.volBps > 0 ? entry.volBps : null;
+  const price = freshPrice(entry, now) ? entry : null;
+  const vol = custom ?? (posted === null ? null : posted / 100);
   const cap = vol ? modelCap(vol / 100, days, buffer) : 0;
   return <>
   <div className="desk">
     <section className="card wide">
       <h2>Compare a $100 position</h2>
-      {vol === null ? <p className="empty" role="status">{practice?.loading ? "Fetching market history…" : "No current market history. Set volatility manually to explore a scenario."}</p> :
-      cap ? <Scenario symbol={asset} strike={tick?.price} buffer={buffer} cap={cap} amount={100_000_000n} move={move} change={setMove} /> :
+      {vol === null ? <p className="empty" role="status">{rollup || error ? "No volatility is posted on the board right now. Set it with the slider to explore a scenario." : "Reading the board…"}</p> :
+      cap ? <Scenario symbol={asset} strike={price ? Number(price.price) : undefined} buffer={buffer} cap={cap} amount={100_000_000n} move={move} change={setMove} /> :
         <p role="status" className="empty">The modeled cap is below 2%. No quote is available for these conditions. Try a longer term or a smaller buffer.</p>}
+      {cap > 0 && <Swings points={chart} move={move} change={setMove} />}
+      {cap > 0 && chart.length > 1 && <Attribution onchain={false} />}
     </section>
     <section className="card">
       <h2>Model assumptions</h2>
-      {tick && <p className="muted">{asset === "TSLA" ? "Tesla xStock" : asset} · ${usd(tick.price)} at {utc(tick.asOf)}<br/>Realized volatility {pct(tick.volBps)}</p>}
+      {price && <p className="muted">{asset} · ${usd(price.price)}, <Posted age={now - Number(price.publishTime)} /></p>}
+      {posted !== null && <p className="muted">Volatility on the board {pct(posted)}</p>}
       <label>Example underlying<select value={asset} onChange={e => {
         setAsset(e.target.value as typeof asset);
-        setCustom(practice ? null : 80);
-      }}><option>SOL</option><option>BTC</option><option value="TSLA">Tokenized Tesla</option></select></label>
+        setCustom(null);
+      }}>{BUFFER_CONFIG.assets.map(a => <option key={a.symbol}>{a.symbol}</option>)}</select></label>
       <div className="pair">
         <label>Term<select value={days} onChange={e => setDays(Number(e.target.value))}>{[7,30].map(n => <option key={n} value={n}>{n} days</option>)}</select></label>
         <label>Buffer<select value={buffer} onChange={e => setBuffer(Number(e.target.value))}>{[500,1000,2000].map(n => <option key={n} value={n}>{pct(n)}</option>)}</select></label>
       </div>
-      <label>Annual volatility · {vol === null ? "Set manually" : vol + "%"}{custom !== null && " (scenario)"}<input type="range" value={vol ?? 10} step="0.01" min="10" max={Math.max(150, Math.ceil((tick?.volBps ?? 0) / 100))} onChange={e => setCustom(e.target.valueAsNumber)} /></label>
-      {custom !== null && tick && <button className="quiet" onClick={() => setCustom(null)}>Use realized volatility</button>}
+      <label>Annual volatility · {vol === null ? "Set manually" : vol + "%"}{custom !== null && " (scenario)"}<input type="range" value={vol ?? 10} step="0.01" min="10" max={Math.max(150, Math.ceil((posted ?? 0) / 100))} onChange={e => setCustom(e.target.valueAsNumber)} /></label>
+      {custom !== null && posted !== null && <button className="quiet" onClick={() => setCustom(null)}>Use the board’s volatility</button>}
       <div className="row">Modeled cap<strong>{cap ? "+" + pct(cap) : "Unavailable"}</strong></div>
-      <p className="muted">The model assumes zero drift and reserves 0.45% before testing a range of volatility. Market estimates use 30 days of hourly prices. Changing the slider substitutes your own assumption.</p>
-      {tick && <Attribution onchain={false} />}
+      <p className="muted">The model assumes zero drift and reserves 0.45% before testing a range of volatility. The board’s volatility is the service’s estimate, posted with each price. Changing the slider substitutes your own assumption. The caps on sale are priced by the service and can differ from this figure.</p>
+      {(price || posted !== null) && <Attribution />}
     </section>
   </div>
   {cap > 0 && <section className="card wide">

@@ -3,11 +3,10 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 
-import { usePractice } from "./practice-provider.tsx";
 import { cashDue } from "@/clients/buffer/src/index.ts";
 import { useAccount } from "@/components/app-providers.tsx";
-import { configured, explorerTx } from "@/features/buffer/config.ts";
-import { practiceAssets } from "@/features/buffer/practice.ts";
+import { DOWN_NOTICE, PAUSED_NOTICE, useService } from "@/components/service-provider.tsx";
+import { NETWORK_NOTICE, explorerTx } from "@/features/buffer/config.ts";
 import { usd } from "@/features/buffer/model.ts";
 import type { Base, Rollup } from "@/features/buffer/chain.ts";
 import type { Activity } from "@/features/buffer/use-buffer.ts";
@@ -20,6 +19,9 @@ const NAV = [
   ["/status", "Status"],
 ] as const;
 
+/** An address as its first and last four characters. */
+export const shortAddress = (address: string) => `${address.slice(0, 4)}…${address.slice(-4)}`;
+
 /** Cash the viewer can spend in the rollup, or `null` before their account is read. */
 export function cashOf(rollup: Rollup | null, base: Base | null): bigint | null {
   if (!base?.receipt) return null;
@@ -30,7 +32,7 @@ export function cashOf(rollup: Rollup | null, base: Base | null): bigint | null 
 export function Shell({ children, cash }: { children: React.ReactNode; cash?: bigint | null }) {
   const path = usePathname();
   const account = useAccount();
-  const practice = usePractice();
+  const service = useService();
   return (
     <>
       <header className="top">
@@ -54,60 +56,45 @@ export function Shell({ children, cash }: { children: React.ReactNode; cash?: bi
           ))}
         </nav>
         <div className="who">
-          {!configured() ? <Link className="balance" href="/positions">
-            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true">
-              <path d="M19 7V4a1 1 0 0 0-1-1L5 5a2 2 0 0 0-2 2v11a2 2 0 0 0 2 2h15a1 1 0 0 0 1-1V8a1 1 0 0 0-1-1H3"/>
-              <path d="M21 11h-5a2.5 2.5 0 0 0 0 5h5"/>
-            </svg>
-            Practice · ${usd(practice?.state.cash ?? 0n)}
-          </Link> : account.authenticated ? (
+          {account.authenticated ? (
             <>
               {cash !== null && cash !== undefined && <span className="num">${usd(cash)}</span>}
+              {account.address && <span className="pill num" title={account.address}>{shortAddress(account.address)}</span>}
               <button className="quiet" onClick={() => void account.logout()} title={account.label ?? undefined}>
-                Sign out
+                Disconnect
               </button>
             </>
           ) : (
-            <button onClick={account.login} disabled={!account.ready || !process.env.NEXT_PUBLIC_PRIVY_APP_ID}>
-              Sign in
+            <button onClick={account.login} disabled={!account.ready}>
+              Connect wallet
             </button>
           )}
         </div>
       </header>
       <main className={path === "/" ? "home" : undefined}>
-        {!configured() && path !== "/" && (
-          <PracticeNotice />
-        )}
-        {configured() && account.authenticated && account.ready && !account.address && (
+        <p className="notice">{NETWORK_NOTICE}</p>
+        {service.paused && <p role="alert" className="banner">{PAUSED_NOTICE}</p>}
+        {service.down && <p role="alert" className="banner">{DOWN_NOTICE}. Nothing can be bought until it posts prices again.</p>}
+        {account.kind === "privy" && account.ready && !account.address && (
           <p role="status" className="notice">Waiting for the embedded Solana wallet. Transfers and orders are unavailable until it connects.</p>
         )}
-        {practice?.error && <p className="error" role="alert">{practice.error}</p>}
         {children}
       </main>
       <footer>
         <Attribution />
-        <span>{configured() ? "Test environment · Capital is at risk." : "Practice · Simulated balances"}</span>
+        <span>{NETWORK_NOTICE}</span>
       </footer>
     </>
   );
 }
 
-export function PracticeNotice() {
-  const { market, loading, refresh } = usePractice()!;
-  const stamp = Math.min(...practiceAssets.map(({symbol}) => market[symbol]?.asOf ?? Infinity));
-  const missing = practiceAssets.filter(({symbol}) => !market[symbol]).map(({symbol}) => symbol);
-  return <div className="marketNotice">
-    <p className="notice">Practice mode. Balances and payouts are simulated.</p>
-    <p className="attribution" role="status">
-      <a href={COINGECKO_API_URL} target="_blank" rel="noreferrer">Data by CoinGecko API</a> ·{" "}
-      {loading ? "Fetching prices…" : Number.isFinite(stamp) && <>As of {utc(stamp)}</>}
-      {!loading && missing.length > 0 && <> {missing.join(", ")} price unavailable or stale. <button className="retry" onClick={refresh}>Retry</button></>}
-    </p>
-  </div>;
-}
-
 export function utc(seconds: number) {
   return new Date(seconds * 1000).toISOString().slice(11, 19) + " UTC";
+}
+
+/** A moment with its day: `2026-12-14 16:05 UTC`. */
+export function utcDay(seconds: number) {
+  return new Date(seconds * 1000).toISOString().slice(0, 16).replace("T", " ") + " UTC";
 }
 
 /** The CoinGecko API page and the GeckoTerminal site, as the attribution links them. */

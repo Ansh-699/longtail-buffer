@@ -1,5 +1,9 @@
 // Chrome, the configured Next app and its relay, and the compiled Solana program.
-// Only the identity issuer, wallet bridge and market inputs are test doubles.
+// The wallet is a Wallet Standard wallet registered in the page; it signs
+// with a fresh key held by this script. The relayer runs with no login and
+// knows the wallet by its signature. The market inputs and the service's
+// report of itself are test doubles. With SIGN_IN=privy the email login is
+// used instead, against stand-ins for Privy's hooks and issuer.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { generateKeyPairSync, sign } from "node:crypto";
@@ -14,8 +18,14 @@ import { initBoard, waitFor } from "../common.mjs";
 
 const [, , dir, mode] = process.argv;
 const rollup = mode === "rollup";
+const privy = process.env.SIGN_IN === "privy";
+const walletName = "Disposable signer";
 const url = rollup ? "http://127.0.0.1:8899" : "http://127.0.0.1:18999";
 const web = rollup ? "http://127.0.0.1:18987" : "http://127.0.0.1:18988";
+// `next start` names itself localhost in the URL a route handler sees, and
+// the relayer refuses a POST whose Origin differs from that. The browser
+// therefore opens the same loopback server by that name.
+const site = web.replace("127.0.0.1", "localhost");
 const rpc = rpcFor(url);
 const er = rollup ? rpcFor("http://127.0.0.1:7799") : rpc;
 const [admin, relay, mint, id] = await Promise.all(["admin", "relay", "mint", "program"].map(name => loadSigner(`${dir}/${name}.json`)));
@@ -83,6 +93,7 @@ await baseStep("Open LP account", [await p.openAccount({ owner: lp.address, paye
 await step("List 30-day SOL", [p.listSeries({ keeper: me, slot: 0, asset: 0, expiry, buyUntil: expiry - C.FIXING_WINDOW, maxCapBps: 3000, maxNotional: 10_000n * USDC })]);
 
 // A temporary issuer and its public verification key exist only for this run.
+// Only the email login reads them: a wallet needs no issuer.
 const app = "local-buffer-signed-test";
 const { privateKey, publicKey } = generateKeyPairSync("ec", { namedCurve: "P-256" });
 const encode = o => Buffer.from(JSON.stringify(o)).toString("base64url");
@@ -93,11 +104,11 @@ function session(exp) {
 }
 const server = spawn(process.execPath, ["node_modules/next/dist/bin/next", "start", "-H", "127.0.0.1", "-p", new URL(web).port], {
   cwd: dir + "/site", stdio: "inherit", env: {
-    PATH: process.env.PATH, NEXT_TELEMETRY_DISABLED: "1",
-    PRIVY_APP_ID: app, PRIVY_APP_SECRET: "test", L1_RPC_URL: url,
-    TEST_OWNER: owner, TEST_JWK: JSON.stringify(publicKey.export({ format: "jwk" })),
+    PATH: process.env.PATH, NEXT_TELEMETRY_DISABLED: "1", L1_RPC_URL: url,
+    ...(privy ? { PRIVY_APP_ID: app, PRIVY_APP_SECRET: "test", TEST_OWNER: owner, TEST_JWK: JSON.stringify(publicKey.export({ format: "jwk" })) } : {}),
     RELAYER_KEYPAIR_JSON: readFileSync(dir + "/relay.json", "utf8"),
     NEXT_PUBLIC_BUFFER_PROGRAM_ID: p.program, NEXT_PUBLIC_BUFFER_MINT: p.mint, NEXT_PUBLIC_MAGICBLOCK_VALIDATOR: p.validator,
+    NEXT_PUBLIC_CLUSTER: "devnet", NEXT_PUBLIC_ENABLE_FAUCET: "0",
   },
 });
 let browser, page;
@@ -107,22 +118,71 @@ try {
     const res = await fetch(web + "/api/relay").catch(() => null);
     return res?.ok && (await res.json()).relayer === relay.address;
   }, 15_000);
-  const expired = await fetch(web + "/api/relay", { method: "POST", headers: { authorization: "Bearer " + session(1) } });
+  // Bytes that pass the size checks and are no transaction.
+  const relayed = (headers = {}) => fetch(web + "/api/relay", {
+    method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify({ transaction: "AAAA" }),
+  });
+  // An expired login, or any login where no Privy app is configured, is refused before anything is read.
+  const expired = await relayed({ authorization: "Bearer " + session(1) });
   assert.equal(expired.status, 401);
-  console.log("PASS expired session refused");
+  // With no login the wallet's signature is the proof, and these bytes carry none.
+  const unsigned = await relayed();
+  assert([400, 403].includes(unsigned.status), String(unsigned.status));
+  assert.equal(typeof (await unsigned.json()).error, "string");
+  console.log("PASS expired session and unsigned bytes refused");
   browser = await chromium.launch({ channel: "chrome" });
-  page = await browser.newPage({ baseURL: web });
+  page = await browser.newPage({ baseURL: site });
   page.setDefaultTimeout(15000);
   const errors = [];
   page.on("pageerror", e => errors.push(e.message));
   // The chart is decorative. No external prices belong on this local ledger.
   await page.route("**/api/chart/**", route => route.fulfill({ status: 503 }));
-  await page.addInitScript(owner => {
-    window.bufferTestOwner = owner;
+  // No bufferd runs here: this script posts the prices itself. Its report
+  // says a post has just landed and the fee account is funded, stamped with
+  // the same clock so the page's own clock does not matter.
+  await page.route("**/api/service", route => {
+    const now = Math.floor(Date.now() / 1000);
+    return route.fulfill({
+      headers: { date: new Date(now * 1000).toUTCString() },
+      json: {
+        feePayer: { paused: false, shortLamports: 0 },
+        reporters: [{ asset: "SOL", status: { lastLandedAt: now } }],
+        checkpoint: { finishedAt: now - 60, everyS: 21_600, soonestS: 7_200, nextRoutineAt: now + 21_540, nextEarliestAt: now + 7_140, waiting: false },
+      },
+    });
+  });
+  await page.addInitScript(({ owner, name }) => {
     // A fast clock must neither expire fresh quotes nor unlock early redemption.
     const now = Date.now;
     Date.now = () => now() + 600_000;
-  }, owner);
+    if (!name) {
+      // The Privy stand-ins read these.
+      window.bufferTestOwner = owner;
+      return;
+    }
+    // A Wallet Standard wallet with one account. Its key is not in the
+    // page: every signature is asked of the test through bufferTestSign.
+    const account = { address: owner, publicKey: new Uint8Array(32), chains: ["solana:devnet"], features: ["solana:signTransaction"] };
+    const accounts = [account];
+    const wallet = {
+      version: "1.0.0", name, icon: "data:image/svg+xml;base64,", chains: ["solana:devnet"], accounts,
+      features: {
+        "standard:connect": { version: "1.0.0", connect: async () => ({ accounts }) },
+        "standard:disconnect": { version: "1.0.0", disconnect: async () => undefined },
+        "solana:signTransaction": {
+          version: "1.0.0", supportedTransactionVersions: ["legacy", 0],
+          signTransaction: (...inputs) => Promise.all(inputs.map(async ({ account: signer, transaction, chain }) => ({
+            signedTransaction: Uint8Array.from(await window.bufferTestSign([...transaction], signer.address, chain)),
+          }))),
+        },
+      },
+    };
+    // The Wallet Standard handshake, both ways round: announce the wallet
+    // to an app that is already listening, and answer one that starts later.
+    const register = api => api.register(wallet);
+    window.addEventListener("wallet-standard:app-ready", event => register(event.detail));
+    window.dispatchEvent(new CustomEvent("wallet-standard:register-wallet", { detail: register }));
+  }, { owner, name: privy ? null : walletName });
   await page.exposeFunction("bufferTestSession", () => session(stamp() + 300));
   let approvals = 0;
   const closeDestination = () => baseStep("Close destination", [instruction(TOKEN_PROGRAM_ID, Uint8Array.of(9), [w(ata), w(owner), rs(owner)])], user);
@@ -156,7 +216,14 @@ try {
     console.log("PASS", name, signature);
   }
   await page.goto("/positions");
-  await button("Sign in").click();
+  await page.getByText("Solana devnet · test tokens with no value", { exact: true }).first().waitFor();
+  await button("Connect wallet").click();
+  await page.getByRole("dialog").waitFor();
+  // The dialog lists the wallet the page registered; "Email" is on offer only with a Privy app.
+  assert.equal(await button("Email").count(), privy ? 1 : 0);
+  await button(privy ? "Email" : walletName).click();
+  await button("Disconnect").waitFor();
+  assert.equal(await page.evaluate(() => localStorage.getItem("buffer:wallet")), privy ? null : walletName);
   const transfer = page.getByLabel("Deposit from wallet in USDC");
   await transfer.fill("301");
   assert(await button("Open account and deposit").isDisabled());
@@ -164,6 +231,9 @@ try {
   await act("Open account and deposit", rpc);
   await button("Deposit USDC").waitFor();
   assert.equal(await balance(ata), 50n * USDC);
+  // An account holding cash cannot be closed, and the page says what to do first.
+  await page.getByText(/Withdraw your cash first\./).waitFor();
+  assert(await button("Close account").isDisabled());
 
   await page.goto("/earn");
   const add = page.getByLabel(/Add from your cash/);
@@ -243,13 +313,20 @@ try {
   }
   await buy();
   await page.goto("/positions");
+  // The purchase is in the account's history on the ledger, labelled by its opcode and linked.
+  const bought = page.locator(".history li").filter({ hasText: "Buy" }).first();
+  await bought.waitFor();
+  assert.match(await bought.locator("a").getAttribute("href"), /^https:\/\/explorer\.solana\.com\/tx\/[1-9A-HJ-NP-Za-km-z]+\?cluster=custom&customUrl=/);
   await act(/^Exit now/);
   assert.equal((await position()).positions[0].state, C.POSITION_EXIT_REQUESTED);
   await act("Cancel");
   assert.equal((await position()).positions[0].state, C.POSITION_OPEN);
   await quote();
   await act(/^Exit now/);
+  // Let the page see the request before it is filled, so it can say what became of the position.
+  await page.getByText(/^Exit requested for at least/).waitFor();
   await step("Fill exit", [await p.fillExit({ reporter: reporter.address, owner, index: 0, value: 100n * USDC })], reporter);
+  await page.getByText(/^Exit filled for at least \$/).waitFor();
   assert.equal((await position()).cash, deposit);
   assert.equal((await pool()).locked, 0n);
 
@@ -272,7 +349,7 @@ try {
     await page.goto("/positions");
     await advance(expiry - C.FIXING_WINDOW);
     await page.getByText(/settlement price is being sampled/).first().waitFor();
-    assert.equal(await page.getByText("Fixing in progress", { exact: true }).count(), 2);
+    assert.equal(await page.getByText(/^Sampling \d+ \/ 108 · /).count(), 2);
     assert.equal(await page.getByText("Expired", { exact: true }).count(), 0);
     assert.equal(await button(/^Exit now/).count(), 0);
     for (let i = 0; i < C.MIN_SAMPLES; i++) {
@@ -343,10 +420,12 @@ try {
   assert.equal(await balance(p.pdas.vault), seed + deposit - payout);
   assert.equal((await read(mine.receipt, decodeReceipt, rpc)).paidTotal, payout);
   assert.equal((await position()).cash, 0n);
+  // A reload reconnects the remembered wallet without a prompt.
   await page.reload();
   await page.getByText(mode === "settle" ? "$300.67" : "$300.00", { exact: true }).waitFor();
-  await button("Sign out").click();
-  await button("Sign in").waitFor();
+  await button("Disconnect").click();
+  await button("Connect wallet").waitFor();
+  assert.equal(await page.evaluate(() => localStorage.getItem("buffer:wallet")), null);
   assert.deepEqual(errors, []);
   console.log("PASS", mode, approvals, "browser signatures, wallet and vault conserved exactly");
 } catch (e) {
