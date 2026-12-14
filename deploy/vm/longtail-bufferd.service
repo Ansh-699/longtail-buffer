@@ -1,0 +1,30 @@
+# bufferd on the shared VM: the price reporter, the quoter, the keeper and
+# the status API on 127.0.0.1:8801 (Caddy publishes it, Caddyfile.buffer).
+# Installed by install.sh; the steps are in docs/runbook.md, "Install on the VM".
+[Unit]
+Description=Buffer service (reporter, quoter, keeper)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=longtail
+# Variable names in buffer.env.example; the file itself is not in the repository.
+EnvironmentFile=/etc/longtail/buffer.env
+ExecStart=/opt/longtail/buffer/bufferd run
+Restart=always
+RestartSec=5
+NoNewPrivileges=true
+# The service writes no file: its log goes to the journal and what it reads
+# from CoinGecko stays in memory.
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+# The reporter's and the keeper's key files live here; the service only reads them.
+ReadOnlyPaths=/etc/longtail/buffer
+# The VM also hosts unrelated production sites: this service may not take
+# more than 512 MB or half a core from them.
+MemoryMax=512M
+CPUQuota=50%
+
+[Install]
+WantedBy=multi-user.target

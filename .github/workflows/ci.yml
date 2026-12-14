@@ -23,7 +23,7 @@ jobs:
           repository: ${{ github.repository_owner }}/rollup-kit
           ssh-key: ${{ secrets.ROLLUP_KIT_SSH_KEY }}
           persist-credentials: false
-          ref: be1a8d137b97467d72805eb9e292a1bfe6c7ac2d
+          ref: 653b91a022e0a3da1eba3ff4c58be076f8f50b1f
           path: rollup-kit
       - uses: actions-rust-lang/setup-rust-toolchain@v1
         with:
@@ -80,3 +80,49 @@ jobs:
         working-directory: buffer
         timeout-minutes: 10
         run: bash scripts/signed/run.sh
+
+  # The binary the VM runs. ubuntu-24.04 has the VM's glibc (2.39) and its
+  # architecture (x86_64); TLS is rustls, so nothing links OpenSSL. The
+  # artifact is the binary, its checksum and the four files of deploy/vm,
+  # flat (docs/runbook.md, "Install on the VM"). The program is not built
+  # here.
+  bufferd-release:
+    runs-on: ubuntu-24.04
+    env:
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: buffer
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ github.repository_owner }}/rollup-kit
+          ssh-key: ${{ secrets.ROLLUP_KIT_SSH_KEY }}
+          persist-credentials: false
+          ref: 653b91a022e0a3da1eba3ff4c58be076f8f50b1f
+          path: rollup-kit
+      - uses: actions-rust-lang/setup-rust-toolchain@v1
+
+      - name: Build the release binary
+        working-directory: buffer
+        run: cargo build --release --locked -p bufferd
+
+      # Without a command the binary prints its usage line and exits 1.
+      - name: Stage the binary, its checksum and the deploy files
+        working-directory: buffer
+        run: |
+          usage="$(target/release/bufferd 2>&1 || true)"
+          grep -q 'usage: bufferd' <<<"$usage"
+          bash -n deploy/vm/install.sh
+          out="$RUNNER_TEMP/bufferd-linux-x86_64"
+          mkdir -p "$out"
+          cp target/release/bufferd "$out/"
+          cp deploy/vm/longtail-bufferd.service deploy/vm/buffer.env.example deploy/vm/Caddyfile.buffer deploy/vm/install.sh "$out/"
+          (cd "$out" && sha256sum bufferd > bufferd.sha256 && sha256sum -c bufferd.sha256)
+          ls -l "$out"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bufferd-linux-x86_64
+          path: ${{ runner.temp }}/bufferd-linux-x86_64
+          if-no-files-found: error

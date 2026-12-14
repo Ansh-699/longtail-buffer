@@ -181,13 +181,14 @@ programs/buffer/     src/{lib,state,error,admin,custody,checkpoint,board,series,
                             runtime_checkpoint,runtime_property,runtime_rollup,runtime_substitution,
                             abi_fixtures}.rs
 crates/pricing/      Black-76, volatility, the cap solver, marks; fixtures/golden.json
-services/bufferd/    src/{main,service,risk,market,quoter,keeper,hedger,chain,backtest,live}.rs  deploy/bufferd.service
+services/bufferd/    src/{main,service,risk,market,quoter,keeper,hedger,chain,backtest,live}.rs
+deploy/vm/           the systemd unit, env names, Caddy block and install script for the hosted bufferd
 clients/buffer/      src/{constants,pda,accounts,instructions,errors,mark}.ts  fixtures/buffer.json  test/
 features/buffer/     config, chain, signer, use-buffer, model (+ tests, the attribution check)
 components/          app-providers (Privy), ui (the attribution)
 app/                 /, /buy/[asset], /positions, /earn, /how, /status, api/{relay,chart/[asset],market,faucet}
 worker/              relay and Privy token checks (+ test), env
-scripts/             init, devnet-e2e, local-e2e, deploy (prints commands), check-attribution, check-bundle, secret-scan
+scripts/             init, devnet-e2e, local-e2e, devnet-setup, deploy (prints commands), check-attribution, check-bundle, secret-scan
 docs/                architecture, backtest, cost, runbook, screenshots/
 ```
 
@@ -202,4 +203,4 @@ docs/                architecture, backtest, cost, runbook, screenshots/
 
 ### Private CI
 
-GitHub Actions checks out [rollup-kit](https://github.com/Ansh-699/rollup-kit) as a sibling directory at `be1a8d137b97467d72805eb9e292a1bfe6c7ac2d`. The repository secret `ROLLUP_KIT_SSH_KEY` holds a dedicated read-only key. To reproduce locally, clone the kit beside this project, check out the pinned revision and run `pnpm install --frozen-lockfile` in the kit first.
+GitHub Actions checks out [rollup-kit](https://github.com/Ansh-699/rollup-kit) as a sibling directory at `653b91a022e0a3da1eba3ff4c58be076f8f50b1f`. The repository secret `ROLLUP_KIT_SSH_KEY` holds a dedicated read-only key. To reproduce locally, clone the kit beside this project, check out the pinned revision and run `pnpm install --frozen-lockfile` in the kit first.

@@ -77,6 +77,64 @@ node scripts/devnet-live.mjs
 node scripts/devnet-live.mjs --send --user /path/to/test-wallet.json
 ```
 
+## Devnet setup: floats, the faucet's reserve, the redeem delay
+
+`scripts/devnet-setup.mjs` does the three pieces of setup that come after `init.mjs` on devnet. It refuses any cluster whose genesis hash is not devnet's. Each step reads the chain first and sends only what is missing, so running it again is safe. Without `--send` it signs nothing and reads no key file; with `--program` and `--mint` (or `BUFFER_PROGRAM_ID` and `BUFFER_MINT`) the dry run reads the public state and prints exactly what `--send` would send, and without them it reads nothing and prints each instruction at its upper bound. With `--send` it prints every signature.
+
+```sh
+# dry run against the deployment: balances, the token account and the config are read, nothing is sent
+node scripts/devnet-setup.mjs --program <id> --mint <test USDC mint> \
+  --step fund --to <relayer>:0.3 --to <faucet>:0.1 --to <keeper>:0.265 \
+  --step reserve --faucet <faucet> --amount 100000 \
+  --step roles --redeem-delay-s 120
+# the same with --send --keypair <admin.json> to act
+```
+
+| Step | Sends | Signer |
+| --- | --- | --- |
+| `--step fund --to <address>:<target SOL>` (repeatable) | one transfer per address that is under its target, for the difference only; an address at its target gets nothing | any funded key |
+| `--step reserve --faucet <address> [--amount 100000]` | the faucet's token account if it is missing, then `MintTo` for what the account lacks up to the target (whole test USDC) | the mint authority; the faucet never holds it |
+| `--step roles --redeem-delay-s <n>` | one `SetRoles` with the new redeem delay; the guardian, both reporters, the keeper, the treasury and the four other settings go back exactly as the config holds them. Prints the config before and after; sends nothing when the delay is already `n` | the admin |
+
+There is no pool step. Refill the keeper, the relayer and the faucet with `--step fund` when `/status` shows `feePayer.warning` or one of them runs low.
+
+## Install on the VM
+
+The VM is x86_64, Ubuntu 24.04 (glibc 2.39) and also hosts unrelated production sites: these steps add one binary, one env file, two key files, one systemd unit and one Caddy route, and change nothing else. Nothing is compiled there. The CI job `bufferd-release` builds the binary on `ubuntu-24.04` and uploads the artifact `bufferd-linux-x86_64`: `bufferd`, `bufferd.sha256` and the four files of `deploy/vm` (`install.sh`, `longtail-bufferd.service`, `buffer.env.example`, `Caddyfile.buffer`).
+
+On the operator machine:
+
+```sh
+gh run download <run-id> -R <owner>/buffer -n bufferd-linux-x86_64 -D bufferd-linux-x86_64
+(cd bufferd-linux-x86_64 && sha256sum -c bufferd.sha256)
+scp -r bufferd-linux-x86_64 <vm>:
+```
+
+On the VM, as root. The `longtail` user and group must exist (`id longtail`); the script does not create them.
+
+```sh
+bash bufferd-linux-x86_64/install.sh bufferd-linux-x86_64
+```
+
+`install.sh` checks the binary against `bufferd.sha256` and installs nothing when they differ. Then it installs the binary as `/opt/longtail/buffer/bufferd-<first 8 hex digits of its SHA-256>`, points the symlink `/opt/longtail/buffer/bufferd` at it, creates `/etc/longtail/buffer` (0750 root:longtail) if it is missing, installs `/etc/systemd/system/longtail-bufferd.service` and runs `systemctl daemon-reload`. It does not start or restart the service, read or write the env file or a key file, or touch Caddy. It prints what is left, which is:
+
+```sh
+# first install only
+install -o root -g longtail -m 0640 bufferd-linux-x86_64/buffer.env.example /etc/longtail/buffer.env
+install -o longtail -g longtail -m 0600 <reporter key file> /etc/longtail/buffer/reporter.json
+install -o longtail -g longtail -m 0600 <keeper key file> /etc/longtail/buffer/keeper.json
+systemctl enable --now longtail-bufferd
+# an upgrade instead: systemctl restart longtail-bufferd
+```
+
+* `/etc/longtail/buffer.env`: fill in `COINGECKO_API_KEY` before the unit starts (and `L1_RPC_URL`, if a private RPC is used); every other line of `buffer.env.example` has a working devnet value. The file holds the paths of the key files (`REPORTER_KEYPAIR_FILE`, `KEEPER_KEYPAIR_FILE`), never a key.
+* The key files must be mode 0600 and owned by `longtail`: a key file that group or others can read is refused. The unit mounts `/etc/longtail/buffer` read-only for the service.
+* Nothing else may listen on 8801 (`ss -ltn | grep 8801` prints nothing before the first start). `HTTP_BIND=127.0.0.1:8801` keeps the status API on loopback.
+* The unit runs `bufferd run` as `longtail` with `ProtectSystem=strict`, `ProtectHome=true`, `PrivateTmp=true`, `NoNewPrivileges=true`, `MemoryMax=512M` and `CPUQuota=50%` (half a core), and restarts it after 5 s. The service writes no file; its log is `journalctl -u longtail-bufferd`. There is no watchdog timer.
+* Check: `systemctl status longtail-bufferd`, then `curl -fsS http://127.0.0.1:8801/status`. `/healthz` answers 503 once no price post has landed for 30 seconds.
+* Caddy (first install only): paste `Caddyfile.buffer` (`handle_path /buffer/* { reverse_proxy 127.0.0.1:8801 }`) inside the existing `api.ansht.in` site block and change nothing else in the Caddyfile. Then `caddy validate --config /etc/caddy/Caddyfile && systemctl reload caddy` and `curl -fsS https://api.ansht.in/buffer/healthz`.
+* Upgrade: run `install.sh` on the new artifact, then `systemctl restart longtail-bufferd`. Older binaries stay in `/opt/longtail/buffer`; to roll back, `ln -sfn bufferd-<older sha8> /opt/longtail/buffer/bufferd && systemctl restart longtail-bufferd`. Remove: `systemctl disable --now longtail-bufferd`, take the route out of the Caddyfile and reload Caddy.
+
 ## Stop everything
 
 The guardian can only add pause bits; the admin can clear them (`SetPause`).
