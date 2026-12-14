@@ -8,7 +8,7 @@ import { useAccount } from "@/components/app-providers.tsx";
 import { DOWN_NOTICE, useService } from "@/components/service-provider.tsx";
 import { ActivityLog, Attribution, Card, Needs, Shell, Sparkline, cashOf } from "@/components/ui.tsx";
 import { BUFFER_CONFIG, TOKEN, assetBySymbol } from "@/features/buffer/config.ts";
-import { BUFFERS, bufferSentence, buyable, capacity, depositNeeded, freshPrice, listingFor, minCap, offer, outcomes, parseUsd, pct, pricingNote, sizeForLoss, tokens, usd } from "@/features/buffer/model.ts";
+import { BUFFERS, bufferSentence, buyable, capacity, capsLine, depositNeeded, freshPrice, listingFor, minCap, offer, outcomes, parseUsd, pct, pricingNote, sizeForLoss, tokens, usd } from "@/features/buffer/model.ts";
 import { useActions, useBase, useChart, useNow, useRollup } from "@/features/buffer/use-buffer.ts";
 
 import { Coin } from "@/components/coin.tsx";
@@ -46,6 +46,8 @@ export default function Buy({ params }: { params: Promise<{ asset: string }> }) 
   const listing = listingFor(buyable(rollup?.table ?? null, rollup?.board ?? null, asset.index, now), 30);
   const tier = CONSTANTS.BUFFER_TIERS.indexOf(BUFFERS[asset.symbol]);
   const quoted = offer(listing, rollupError ? null : rollup?.board ?? null, tier, now);
+  // The fair cap beside the cap on sale, when the service's reading is of this quote.
+  const caps = quoted.ok ? capsLine(service.status?.quotes, listing, quoted.bufferBps, quoted.capBps) : null;
   const price = rollup?.board?.assets[asset.index];
   const notional = parseUsd(amount);
   const cash = cashOf(rollup, base);
@@ -160,6 +162,7 @@ export default function Buy({ params }: { params: Promise<{ asset: string }> }) 
               You bear losses beyond the buffer. Minimum gain cap at purchase is {pct(minCap(quoted.capBps))}.
             </p>
             <p className="muted" style={{ margin: 0 }}>{pricingNote(base?.config?.exitSpreadBps)}</p>
+            {caps && <p className="muted" style={{ margin: 0 }}>{caps}</p>}
           </>
         )}
         <button

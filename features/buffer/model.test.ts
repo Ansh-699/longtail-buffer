@@ -67,6 +67,25 @@ describe("what the pages say", () => {
     for (const text of [note, model.pricingNote(undefined), model.exitNote(50)]) expect(text).not.toMatch(/no fee|no premium|free/i);
   });
 
+  it("gives the fair cap and the cap on sale as figures, only from the service's reading of that very quote", () => {
+    // The shape of `quotes` as the hosted service answered on 14 Dec 2026 at 22:26 UTC.
+    const tiers = (bufferBps: number, fairCapBps: number, quotedCapBps: number) => [500, 1_000, 2_000].map((b) => (b === bufferBps ? { bufferBps, fairCapBps, quotedCapBps } : { bufferBps: b, fairCapBps: 0, quotedCapBps: 0 }));
+    const quotes = [{ slot: 4, seriesId: 5, asset: "SOL", tiers: tiers(1_000, 1_420, 850) }, { slot: 5, seriesId: 6, asset: "BTC", tiers: tiers(500, 2_000, 1_520) }];
+    const sol = { slot: 4, series: { ...table.series[0], id: 5, maxCapBps: 3_000 } };
+    const btc = { slot: 5, series: { ...table.series[0], id: 6, maxCapBps: 2_000 } };
+    expect(model.capsLine(quotes, sol, 1_000, 850)).toBe("Today the model’s fair cap for this series is 14.2% and the cap on sale is 8.5%.");
+    // The service cuts the fair cap off at the series limit: the reading is then a lower bound.
+    expect(model.capsLine(quotes, btc, 500, 1_520)).toBe("Today the model’s fair cap for this series is at least 20% and the cap on sale is 15.2%.");
+    // Nothing is said of another listing in the slot, another buffer, a cap the reading does not quote, or a fair cap that is not above it.
+    expect(model.capsLine(quotes, { ...sol, series: { ...sol.series, id: 3 } }, 1_000, 850)).toBeNull();
+    expect(model.capsLine(quotes, { ...sol, slot: 2 }, 1_000, 850)).toBeNull();
+    expect(model.capsLine(quotes, sol, 500, 850)).toBeNull();
+    expect(model.capsLine(quotes, sol, 1_000, 860)).toBeNull();
+    expect(model.capsLine([{ slot: 4, seriesId: 5, tiers: tiers(1_000, 850, 850) }], sol, 1_000, 850)).toBeNull();
+    expect(model.capsLine(quotes, null, 1_000, 850)).toBeNull();
+    for (const absent of [undefined, null, [], [null], [{ slot: 4, seriesId: 5 }], [{ slot: 4, seriesId: 5, tiers: "none" }], [{ slot: 4, seriesId: 5, tiers: [null, { bufferBps: 1_000, quotedCapBps: 850 }] }], "quotes"]) expect(model.capsLine(absent, sol, 1_000, 850)).toBeNull();
+  });
+
   it("credits GeckoTerminal only when the service reports an on-chain price", () => {
     // What the hosted service answered on 14 Dec 2026: no on-chain token is configured.
     expect(model.onchainUsed([{ asset: "SOL", onchainPrice: null, price: 57.2 }, { asset: "BTC", onchainPrice: null, price: 46_825 }])).toBe(false);

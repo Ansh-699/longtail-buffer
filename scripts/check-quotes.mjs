@@ -22,7 +22,7 @@ let released = false;
 let opensLeft = 5;
 // Whether the service reports an on-chain (GeckoTerminal) price. The hosted one does not.
 let onchain = false;
-const NEEDS = "To try it you need a Solana wallet extension (Phantom, Solflare or Backpack) set to devnet. The wallet needs no SOL. Test USDC comes from the faucet on the Positions page.";
+const NEEDS = "To try it you need a Solana wallet set to devnet: the Phantom, Solflare or Backpack extension on a computer. On a phone, open this page inside the wallet app’s browser (not yet tried). The wallet needs no SOL. Test USDC comes from the faucet on the Positions page.";
 const NONE_LEFT = "No sponsored accounts are left today. The count resets at 00:00 UTC. Until then you can still read every page and use the payout calculator. Accounts that are already open are not affected.";
 const GECKOTERMINAL = "On-chain data provided by GeckoTerminal";
 const DELEGATION_PROGRAM = "DELeGGvXpWV2fqJUhqcF5ZSYMS4JTLjteaAMARRSaeSh";

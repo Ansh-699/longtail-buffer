@@ -32,7 +32,7 @@ export const TOKEN = BUFFER_CONFIG.cluster === "mainnet" ? "USDC" : "test USDC";
 
 /** What a visitor needs, said on the page before "Connect wallet" is pressed. */
 export const WALLET_NEEDS =
-  "To try it you need a Solana wallet extension (Phantom, Solflare or Backpack) set to devnet. The wallet needs no SOL. Test USDC comes from the faucet on the Positions page.";
+  "To try it you need a Solana wallet set to devnet: the Phantom, Solflare or Backpack extension on a computer. On a phone, open this page inside the wallet app’s browser (not yet tried). The wallet needs no SOL. Test USDC comes from the faucet on the Positions page.";
 
 export const explorerTx = (signature: string, rollup: boolean) =>
   rollup

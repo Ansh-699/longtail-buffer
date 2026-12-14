@@ -147,7 +147,7 @@ export function Compare() {
       </div>
       <label>Annual volatility · {vol === null ? "Set manually" : vol + "%"}{custom !== null && " (scenario)"}<input type="range" value={vol ?? 10} step="0.01" min="10" max={Math.max(150, Math.ceil((posted ?? 0) / 100))} onChange={e => setCustom(e.target.valueAsNumber)} /></label>
       {custom !== null && posted !== null && <button className="quiet" onClick={() => setCustom(null)}>Use the board’s volatility</button>}
-      <div className="row">Modeled cap<strong>{cap ? "+" + pct(cap) : "Unavailable"}</strong></div>
+      <div className="row">Modeled cap, after the reserve and the volatility margin<strong style={{ whiteSpace: "nowrap" }}>{cap ? "+" + pct(cap) : "Unavailable"}</strong></div>
       <p className="muted">Only 30 days with a 10% buffer on SOL or a 5% buffer on bitcoin is sold. The other terms and buffers are here for comparison.</p>
       <p className="muted">The model assumes zero drift and reserves 0.45% before testing a range of volatility. The board’s volatility is the service’s estimate, posted with each price. Changing the slider substitutes your own assumption. The caps on sale are priced by the service and can differ from this figure.</p>
       {(price || posted !== null) && <Attribution />}

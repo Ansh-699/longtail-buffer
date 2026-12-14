@@ -150,6 +150,24 @@ export function pricingNote(exitSpreadBps: number | undefined): string {
   return `Nothing is charged when you buy. The cap you are offered is lower than the cap the service’s model calls fair, and that difference is how the pool is paid. Leaving early pays the model’s value of the position less ${spread}, so buying and leaving at once returns less than you paid.`;
 }
 
+/**
+ * The two caps `pricingNote` speaks of, as figures: the model's fair cap
+ * from `quotes` of `/api/service` and the cap on sale from the board.
+ * `null` unless the service reports this series, in this slot, quoting
+ * this very cap for this buffer. The service cuts a fair cap off at the
+ * series limit (`to_bps` in `crates/pricing/src/cap.rs`), so a reading at
+ * the limit is written "at least".
+ */
+export function capsLine(quotes: unknown, listing: Pick<Listing, "slot" | "series"> | null, bufferBps: number, capBps: number): string | null {
+  if (!listing || !Array.isArray(quotes)) return null;
+  type Tier = { bufferBps?: unknown; fairCapBps?: unknown; quotedCapBps?: unknown } | null;
+  const entry = (quotes as ({ slot?: unknown; seriesId?: unknown; tiers?: unknown } | null)[]).find((q) => q?.slot === listing.slot && q?.seriesId === listing.series.id);
+  const tier = Array.isArray(entry?.tiers) ? (entry.tiers as Tier[]).find((t) => t?.bufferBps === bufferBps && t?.quotedCapBps === capBps) : null;
+  const fair = tier?.fairCapBps;
+  if (typeof fair !== "number" || !Number.isInteger(fair) || fair <= capBps) return null;
+  return `Today the model’s fair cap for this series is ${fair >= listing.series.maxCapBps ? "at least " : ""}${pct(fair)} and the cap on sale is ${pct(capBps)}.`;
+}
+
 /** What stands under "Exit now" on the Positions page: how an early exit is priced. */
 export function exitNote(exitSpreadBps: number | undefined): string {
   return `An early exit is filled at the service’s model value of the position less ${exitSpreadBps === undefined ? "the exit spread" : pct(exitSpreadBps)}. That can be less than you paid.`;

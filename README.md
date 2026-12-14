@@ -19,7 +19,7 @@ What a visitor needs: a desktop browser with a Solana wallet extension (Phantom,
 
 These four steps ran on 14 Dec 2026 against the live site from script wallets that held 0 SOL ([below](#the-journey-on-devnet-14-dec-2026)). Nobody has yet done them with a real Phantom, Solflare or Backpack extension. On a phone the only possible path is the browser inside a wallet's app, and nobody has tried it.
 
-Limits a visitor can meet, all per UTC day: 30 new accounts, 40 faucet grants, 10 relayed transactions per wallet. The pages show how many new accounts are left today. When none is left they say so, and that reading the pages and the payout calculator still work until the count resets at 00:00 UTC. One new series per asset is listed at 16:05 UTC and can be bought for 24 hours, so nothing is buyable between 16:00 and 16:05 UTC, and the pages say when the next one comes.
+Limits a visitor can meet, all per UTC day: 30 new accounts, 40 faucet grants, 10 relayed transactions per wallet. The pages show how many new accounts are left today. When none is left they say so, and that reading the pages and the payout calculator still work until the count resets at 00:00 UTC. One new series per asset is listed at 16:05 UTC and can be bought until 16:00 UTC the next day, so nothing is buyable between 16:00 and 16:05 UTC, and the pages say when the next one comes.
 
 | Choose an asset | Size a position |
 | --- | --- |
@@ -45,10 +45,10 @@ The test USDC mint is `9NoBAm4WJ5zhJ4BYGXD9L3PuNmJh12Uqzwm2A5UZr129`. On 14 Dec 
 
 Read from the live system on 14 Dec 2026, with public requests only:
 
-* 16:43 UTC, `GET /api/service`: prices and caps are posted for six series. For SOL the cap on sale was 8.7% against a fair cap of 14.4%, for bitcoin 15.5% against 20%. No on-chain price is reported for either asset.
-* 16:43 UTC, `GET /api/relay`: 2 of the day's new accounts were left, and 195 relayed transactions.
-* 16:46 UTC, the program's config on devnet: exit spread 0.5%, protocol fee 0.1% (paid by the pool), withdrawal fee 0, redeem delay 120 seconds.
-* 16:46 UTC, balances: the relayer `D6DGfBYd…FEogv` held 128,522,640 lamports. The faucet `95xiSd95…jW4P` held 47,721,575 lamports and 97,000 test USDC.
+* 22:30 UTC, `GET /api/service`: prices and caps are posted for six series. For the SOL series on sale the cap was 8.5% against a fair cap of 14.2%. For the bitcoin series on sale it was 15.2% against a fair cap of at least 20%: the service cuts that figure off at the series' limit, which is 20% for bitcoin. No on-chain price is reported for either asset.
+* 22:30 UTC, `GET /api/relay`: 26 of the day's 30 new accounts were left, and 194 of its 200 relayed transactions.
+* 22:31 UTC, the program's config on devnet: exit spread 0.5%, protocol fee 0.1% (paid by the pool), withdrawal fee 0, redeem delay 120 seconds.
+* 22:31 UTC, balances: the relayer `D6DGfBYd…FEogv` held 1,490,965,600 lamports. The faucet `95xiSd95…jW4P` held 399,240,525 lamports and 399,000 test USDC. Both had been refilled at 18:05 UTC ([`docs/cost.md`](docs/cost.md)).
 * 17:00 UTC: the second close of the day, at 15:33:18 UTC, returned 2,750,400 lamports to the relayer (2,760,400 of rent less a 10,000 fee).
 
 ## The journey on devnet, 14 Dec 2026
@@ -71,10 +71,10 @@ Read from the live system on 14 Dec 2026, with public requests only:
 | Step | Layer | Signed by | Result | Transaction |
 | --- | --- | --- | --- | --- |
 | Faucet grant | Solana | the faucet | 1,000 test USDC in the wallet | [3gpyphai…](https://explorer.solana.com/tx/3gpyphaiyf1A8EG7B4V3LZTyLPGC6XEhPx4eyGU1RCLxqW49ivwAndzqAYtZiRWAqHGEJ9o83rQUBggqFGPPTGE3?cluster=devnet) |
-| Open account and deposit 200 | Solana | the wallet; the relayer pays | cash 200 USDC in the rollup | [PY1QLZbP…](https://explorer.solana.com/tx/PY1QLZbPgNnFaeX57uCVSXUjFBGR4EovHyjbBzVwVdVHJ7WqvqZRmPjA9Bxfi8UgT2BaNxvyiKYfHTwLag96P3T?cluster=devnet) |
-| Buy 20 of the 30-day SOL series | rollup | the wallet | series 3, struck at $57.29, cap 870 bps as quoted. The pool set aside 1.74 USDC | [2qP3mqZm…](https://explorer.solana.com/tx/2qP3mqZmvHuxUxaGancUVeG8JSXY4UrVPb2MSiYTUKkMR9CzCRUwSPA5L4ipE2LAeRjo99C3aY4p2KPqbbq4UQSv?cluster=custom&customUrl=https%3A%2F%2Fdevnet-as.magicblock.app) (rollup transaction) |
-| Request exit | rollup | the wallet | least acceptable 19.477635 USDC | [Rjy79GNa…](https://explorer.solana.com/tx/Rjy79GNaFFUj3KZG6YAU4UDoxYAiP5CXY9b4u21vz4k1ZSeQcME22ajFer2zaAitijw2hDxRPnsZGggLTbqTYBJ?cluster=custom&customUrl=https%3A%2F%2Fdevnet-as.magicblock.app) (rollup transaction) |
-| Exit filled | rollup | the service's reporter key | paid 19.575513 USDC | [55zRZHp8…](https://explorer.solana.com/tx/55zRZHp8aYSkzhgeGbowiNrXjFfXoxSjU8vp3JZbzRT3cD94cYA4R4oyAmpRgygZANsee1aWukQvPzVtaLgfro9T?cluster=custom&customUrl=https%3A%2F%2Fdevnet-as.magicblock.app) (rollup transaction) |
+| Open account and deposit 200 | Solana | the wallet; the relayer pays | cash 200 test USDC in the rollup | [PY1QLZbP…](https://explorer.solana.com/tx/PY1QLZbPgNnFaeX57uCVSXUjFBGR4EovHyjbBzVwVdVHJ7WqvqZRmPjA9Bxfi8UgT2BaNxvyiKYfHTwLag96P3T?cluster=devnet) |
+| Buy 20 of the 30-day SOL series | rollup | the wallet | series 3, struck at $57.29, cap 870 bps as quoted. The pool set aside 1.74 test USDC | [2qP3mqZm…](https://explorer.solana.com/tx/2qP3mqZmvHuxUxaGancUVeG8JSXY4UrVPb2MSiYTUKkMR9CzCRUwSPA5L4ipE2LAeRjo99C3aY4p2KPqbbq4UQSv?cluster=custom&customUrl=https%3A%2F%2Fdevnet-as.magicblock.app) (rollup transaction) |
+| Request exit | rollup | the wallet | least acceptable 19.477635 test USDC | [Rjy79GNa…](https://explorer.solana.com/tx/Rjy79GNaFFUj3KZG6YAU4UDoxYAiP5CXY9b4u21vz4k1ZSeQcME22ajFer2zaAitijw2hDxRPnsZGggLTbqTYBJ?cluster=custom&customUrl=https%3A%2F%2Fdevnet-as.magicblock.app) (rollup transaction) |
+| Exit filled | rollup | the service's reporter key | paid 19.575513 test USDC | [55zRZHp8…](https://explorer.solana.com/tx/55zRZHp8aYSkzhgeGbowiNrXjFfXoxSjU8vp3JZbzRT3cD94cYA4R4oyAmpRgygZANsee1aWukQvPzVtaLgfro9T?cluster=custom&customUrl=https%3A%2F%2Fdevnet-as.magicblock.app) (rollup transaction) |
 | Request withdrawal of 199.575513 | rollup | the wallet | fee 0 | [2BxzWVUn…](https://explorer.solana.com/tx/2BxzWVUn6PRoZwDG7NXK3epWCm7MLhVktQkP5AxLSiqfXABE6eXHx4YkFTutZa3zKkbMbzVaUBVkQUXsi3hWe6pR?cluster=custom&customUrl=https%3A%2F%2Fdevnet-as.magicblock.app) (rollup transaction) |
 | Withdrawal paid | Solana | the rollup's validator, as the request's post-commit action | 199.575513 test USDC in the wallet, which then held 999.575513 | [3HLosSrg…](https://explorer.solana.com/tx/3HLosSrgtKH6sqYmiRMxdPgtroDsz9me9NhFiMNAkDgvYhYUDj2PGPtRGvEnEcXnV42fMSgYsGNyMZjwSCejbX7e?cluster=devnet) |
 | Release account (second run, 15:33 UTC) | rollup | the wallet | the account leaves the rollup | [3VQKLxEZ…](https://explorer.solana.com/tx/3VQKLxEZqCb5pNFdA4e3Gj7vfNp3CdmtZ77HVYnEkPnmbjWpEytvh4Gf4ndajvaRshVAxbcKxV6Ryr96GUFMaYB6?cluster=custom&customUrl=https%3A%2F%2Fdevnet-as.magicblock.app) |
@@ -84,7 +84,7 @@ The exit paid 19.58 for a position bought three seconds earlier for 20. That is 
 
 A rollup link opens Solana Explorer pointed at the rollup's RPC, the way the site and the script link it. Explorer first asks "Connect to an unknown RPC server?" and names `devnet-as.magicblock.app`. That is MagicBlock's public devnet rollup endpoint. Press Connect and the transaction loads. The devnet links need no such step. [`docs/cost.md`](docs/cost.md) has what each transaction cost.
 
-The same day at 20:44 UTC, after the Worker was last redeployed (commit `cc86906`), `node deploy/cloudflare/verify.mjs https://buffer.ansht.in` passed its 87 read-only checks of the pages, the routes, the service and the relayer. In the first minutes after a deployment a page or a script can answer 500 once; the same run two minutes earlier failed one check that way.
+The same day at 20:44 UTC, after a redeploy of the Worker, `node deploy/cloudflare/verify.mjs https://buffer.ansht.in` passed its 87 read-only checks of the pages, the routes, the service and the relayer. In the first minutes after a deployment a page or a script can answer 500 once; the same run two minutes earlier failed one check that way.
 
 ### Earlier on devnet, 13 Dec 2026
 
@@ -246,7 +246,7 @@ The service's calls run inside a per-minute and monthly budget that refuses to s
 
 ### Attribution
 
-Every page links "Data by CoinGecko API" in its footer and on every card that shows a price, a cap, a chart or the pool's value. The hosted service fetches nothing from CoinGecko's on-chain (GeckoTerminal) endpoints, so the hosted pages show no GeckoTerminal data and do not credit GeckoTerminal. The page adds "On-chain data provided by GeckoTerminal" beside the CoinGecko line only while `/api/service` reports an on-chain price, which happens when someone runs `bufferd` with `ONCHAIN_TOKEN_SOL` or `ONCHAIN_TOKEN_BTC` set. `features/buffer/attribution.test.ts` fails when a page or such a card lacks the CoinGecko line or when the GeckoTerminal credit is shown without that report, and `scripts/check-attribution.mjs` checks the served HTML.
+Every page links "Data by CoinGecko API" on its data cards and in its footer. The hosted service fetches nothing from CoinGecko's on-chain (GeckoTerminal) endpoints, so the hosted pages show no GeckoTerminal data and do not credit GeckoTerminal. The page adds "On-chain data provided by GeckoTerminal" beside the CoinGecko line only while `/api/service` reports an on-chain price, which happens when someone runs `bufferd` with `ONCHAIN_TOKEN_SOL` or `ONCHAIN_TOKEN_BTC` set. `features/buffer/attribution.test.ts` fails when a page, or a data card in a page's own file, lacks the CoinGecko line or when the GeckoTerminal credit is shown without that report, and `scripts/check-attribution.mjs` checks the served HTML.
 
 ## How Solana is used
 
@@ -264,7 +264,7 @@ Every page links "Data by CoinGecko API" in its footer and on every card that sh
 
 Everything in this repository was written inside the build window. Work began on 9 Dec 2026. The public repository is published as snapshots of a private one, so its own history starts on 13 Dec 2026 and does not show the daily commits before that. The work covers the Pinocchio program, the pricing crate, `bufferd`, the TypeScript client, the site and its Worker, and the scripts.
 
-It builds on two things. `rollup-kit` was written in the same window for all five Long Tail products. Equinox v2 is the author's earlier perpetuals engine on the same stack and is not new: the custody, checkpoint and close logic were adapted from it.
+It builds on two things. `rollup-kit` was written in the same window for all five Long Tail products. Equinox v2, the author's perpetuals engine on the same stack, was built earlier in the same hackathon window, from 3 Dec 2026: the custody, checkpoint and close logic were adapted from it.
 
 History: until 14 Dec 2026 the hosted site was a practice simulator with made-up balances, and for a day it offered a practice-only Tesla xStock asset. Both were removed on 14 Dec, when the site became the devnet product described here. The service has no Tesla listing and never had one.
 

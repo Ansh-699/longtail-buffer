@@ -229,7 +229,7 @@ export default function Positions() {
           ) : !activity.data ? (
             <p className="muted">Reading the rollup…</p>
           ) : activity.data.length === 0 ? (
-            <p className="muted">No rollup transaction has touched your account yet.</p>
+            <p className="muted">You have sent no rollup transaction from this account yet.</p>
           ) : (
             <ul className="history">
               {activity.data.map((event) => (

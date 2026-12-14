@@ -24,6 +24,9 @@ describe("wording", () => {
     // The explainer's table, the purchase card and the exit button each carry the sentence the model writes.
     expect(read("components/payoff.tsx")).toContain("{pricingNote(spread)}");
     expect(read("app/buy/[asset]/page.tsx")).toContain("{pricingNote(base?.config?.exitSpreadBps)}");
+    // Under it the purchase card gives the two caps as figures, from the service's reading and the board.
+    expect(read("app/buy/[asset]/page.tsx")).toContain("capsLine(service.status?.quotes, listing, quoted.bufferBps, quoted.capBps)");
+    expect(read("app/buy/[asset]/page.tsx")).toContain('{caps && <p className="muted" style={{ margin: 0 }}>{caps}</p>}');
     expect(read("app/positions/page.tsx")).toContain("{exitNote(base?.config?.exitSpreadBps)}");
     // Where a fee is named, it is the network's: the sponsor or the rollup, never "no fee" alone.
     for (const file of PAGES) for (const hit of read(file).match(/\bno (network )?fee\b/gi) ?? []) expect(hit.toLowerCase(), file).toBe("no network fee");
@@ -59,7 +62,7 @@ describe("wording", () => {
   });
 
   it("says what a visitor needs before a wallet is asked for anything, and how many sponsored accounts are left", () => {
-    expect(read("features/buffer/config.ts")).toContain("To try it you need a Solana wallet extension (Phantom, Solflare or Backpack) set to devnet. The wallet needs no SOL. Test USDC comes from the faucet on the Positions page.");
+    expect(read("features/buffer/config.ts")).toContain("To try it you need a Solana wallet set to devnet: the Phantom, Solflare or Backpack extension on a computer. On a phone, open this page inside the wallet app’s browser (not yet tried). The wallet needs no SOL. Test USDC comes from the faucet on the Positions page.");
     for (const page of ["app/page.tsx", "app/how/page.tsx", "app/positions/page.tsx", "app/buy/[asset]/page.tsx"]) expect(read(page), page).toContain("<Needs />");
     const ui = read("components/ui.tsx");
     expect(ui).toMatch(/const left = sponsoredLine\(useSponsor\(\)\?\.opensLeftToday\);/);
