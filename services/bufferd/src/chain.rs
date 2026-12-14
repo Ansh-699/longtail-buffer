@@ -217,7 +217,11 @@ impl Program {
     }
 
     /// The crank of listing `series_id` in `slot`, at `nonce` (fresh for
-    /// every try).
+    /// every try). The keeper never sends it: it samples itself
+    /// (`keeper::samples`), since the crank's runs are counted for slots
+    /// slower than a hosted rollup's. Kept, and checked against the
+    /// program's fixture, for the day the crank counts time.
+    #[allow(dead_code)]
     pub fn schedule_sample(
         &self,
         keeper: &Pubkey,

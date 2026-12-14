@@ -6,21 +6,30 @@
 //!   product expiring at 16:00 UTC a term later, open to buy for a day. A
 //!   series the quoter could not quote, or that the pool has no room for,
 //!   is not listed.
-//! * **The fixing.** A crank is scheduled a minute before each window; the
-//!   keeper samples itself when the crank is not, and finalises at expiry.
+//! * **The fixing.** The keeper samples every series inside its fixing
+//!   window itself, one `Sample` each `SAMPLE_SPACING` ([`samples`], from
+//!   its own loop, which [`sample_wake`] paces), and finalises at expiry.
+//!   It never schedules the on-chain sample crank: that one counts its runs
+//!   for 25 to 50 ms slots and would spend them in about 12 minutes on a
+//!   rollup with 10 ms slots.
 //! * **Settlement.** Every position of a settled or fallen-back series.
-//! * **Checkpoints.** Hourly while accounts changed, five minutes after the
-//!   last at the soonest when someone is waiting for a payout the last
-//!   checkpoint does not cover, and to the end when one was left open.
+//! * **Checkpoints.** Every `CHECKPOINT_EVERY_S` while accounts changed,
+//!   `CHECKPOINT_SOONEST_S` after the last at the soonest when someone is
+//!   waiting for a payout the last checkpoint does not cover, and to the
+//!   end when one was left open. None is begun that the fee payer could not
+//!   pay to its end ([`payer_short`]).
 //! * **Payouts.** `PayWithdrawal` for anyone mainnet still owes: the
 //!   post-commit action is not atomic with its commit and may be dropped.
+//!   Each try for an owner waits longer than the last ([`Backoff`]).
 //! * **The fee payer.** The checkpoint account pays every commit out of its
 //!   rollup balance, and a payer down to its rent cannot commit at all
 //!   (`InsufficientFundsForRent`, seen with rollup-kit's counter on a local
 //!   rollup). [`top_up`]
 //!   decides when the keeper sends it lamports from mainnet.
 
-use buffer::{custody::payable, series::SCHEDULE_LEAD, state::*};
+use std::collections::HashMap;
+
+use buffer::{custody::payable, state::*};
 use feed_kit::solana::Pubkey;
 
 use crate::risk::Product;
@@ -32,17 +41,57 @@ pub const EXPIRY_SECOND_OF_DAY: i64 = 16 * 3_600;
 pub const LIST_AFTER: i64 = 300;
 /// A series is open to buy for this long.
 pub const BUY_WINDOW: i64 = DAY;
-/// A checkpoint at least this often while accounts changed.
-pub const CHECKPOINT_EVERY: i64 = 3_600;
-/// A checkpoint brought forward for a waiting payout comes no sooner than
-/// this after the last one. Users decide when a payout waits (a second
-/// withdrawal request in a checkpoint period, free without a withdrawal
-/// fee), and each checkpoint has the fee payer commit the series table, the
-/// pool, the checkpoint account and every changed account: so at most 12 an
-/// hour brought forward, not one every pass.
-pub const CHECKPOINT_SOONEST: i64 = 300;
-/// The keeper samples when the crank has not for this long.
-pub const SAMPLE_OVERDUE: i64 = 2 * SAMPLE_SPACING;
+/// The sampling loop wakes at least this often while a series is inside
+/// its fixing window.
+pub const SAMPLE_WAKE_MOST: i64 = 5;
+/// It looks again this soon after a sample it sent, to see that it landed:
+/// one refused (a clock a second ahead of the rollup's makes it too soon)
+/// is sent again then, not a whole wake later.
+pub const SAMPLE_RECHECK: i64 = 2;
+/// It wakes this often while no window is open or about to.
+pub const SAMPLE_IDLE: i64 = 30;
+/// What the fee payer is charged for each account it commits.
+pub const COMMIT_LAMPORTS: u64 = 1_000_000;
+/// Accounts `FinishCheckpoint` commits beside the users': the series table,
+/// the pool and the checkpoint account.
+pub const FINISH_COMMITS: u64 = 3;
+
+/// What the operator sets (`service::run` reads the environment); the
+/// defaults are the values the service ran with before they were settings.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Limits {
+    /// `CHECKPOINT_EVERY_S`: a checkpoint at least this often while
+    /// accounts changed.
+    pub checkpoint_every: i64,
+    /// `CHECKPOINT_SOONEST_S`: a checkpoint brought forward for a waiting
+    /// payout comes no sooner than this after the last one finished. Users
+    /// decide when a payout waits (a second withdrawal request in a
+    /// checkpoint period, free without a withdrawal fee), and each
+    /// checkpoint has the fee payer commit the series table, the pool, the
+    /// checkpoint account and every changed account: so this bounds what
+    /// they can make it spend.
+    pub checkpoint_soonest: i64,
+    /// `PAYER_MIN_LAMPORTS`: what the checkpoint account keeps in the
+    /// rollup beyond the cost of the next checkpoint.
+    pub payer_min: u64,
+    /// `PAYER_TOPUP_LAMPORTS`: what one top-up sends.
+    pub payer_top_up: u64,
+    /// `KEEPER_RESERVE_LAMPORTS`: what the keeper keeps on mainnet for its
+    /// own fees when it tops the checkpoint account up.
+    pub keeper_reserve: u64,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            checkpoint_every: 3_600,
+            checkpoint_soonest: 300,
+            payer_min: 50_000_000,
+            payer_top_up: 250_000_000,
+            keeper_reserve: 100_000_000,
+        }
+    }
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Action {
@@ -53,10 +102,6 @@ pub enum Action {
         buy_until: i64,
         max_cap_bps: u16,
         max_notional: u64,
-    },
-    ScheduleSample {
-        slot: u8,
-        series_id: u32,
     },
     Sample {
         slot: u8,
@@ -200,48 +245,116 @@ fn fixed(board: &Board, slot: usize, series: &Series) -> bool {
         && quote_of(board, slot, series).is_some_and(|quote| quote.settle_price != 0)
 }
 
-/// Cranks to schedule, samples to take and series to finalise. A listing
-/// whose series keeps a crank nonce has its crank: one a listing, and the
-/// table says so whoever made it.
-pub fn fixings(now: i64, table: &SeriesTable, board: &Board) -> Vec<Action> {
-    let mut actions = vec![];
-    for (slot, series) in table.series.iter().enumerate() {
-        // Open, sampling, or settled by a table whose board lost the fixing
-        // (a rollup restart): all three still need their samples.
-        let unfixed = matches!(series.state, SERIES_OPEN | SERIES_SAMPLING)
-            || (series.state == SERIES_SETTLED && !fixed(board, slot, series));
-        if !unfixed {
-            continue;
-        }
-        let slot = slot as u8;
-        let window = series.expiry - FIXING_WINDOW;
-        let (taken, last) = quote_of(board, slot as usize, series)
-            .map_or((0, 0), |quote| (quote.fix_n, quote.last_sample));
-        if series.state != SERIES_SETTLED
-            && now >= window - SCHEDULE_LEAD
-            && now < series.expiry
-            && series.crank_nonce == [0; 8]
-        {
-            actions.push(Action::ScheduleSample {
-                slot,
-                series_id: series.id,
-            });
-        }
-        let price_fresh = board
+/// One series' fixing as the program's `Sample` and `Finalize` see it.
+struct Fixing {
+    /// The fixing window opens here.
+    opens: i64,
+    /// Samples taken, and when the last one was.
+    taken: u32,
+    last: i64,
+    /// `Sample` is accepted for what concerns the clock and the series:
+    /// inside the window; after expiry only while the fixing is short; and
+    /// for a series never fixed, not once it may fall back.
+    sampling: bool,
+    /// The previous sample is far enough back (or there is none).
+    due: bool,
+    /// The asset's board price is fresh enough to sample.
+    price_fresh: bool,
+}
+
+/// `None` for a series whose fixing is made, fell back or was never
+/// listed: nothing is left to do for it.
+fn fixing(now: i64, slot: usize, series: &Series, board: &Board) -> Option<Fixing> {
+    // Open, sampling, or settled by a table whose board lost the fixing
+    // (a rollup restart): all three still need their samples.
+    let unfixed = matches!(series.state, SERIES_OPEN | SERIES_SAMPLING)
+        || (series.state == SERIES_SETTLED && !fixed(board, slot, series));
+    if !unfixed {
+        return None;
+    }
+    let opens = series.expiry - FIXING_WINDOW;
+    let (taken, last) =
+        quote_of(board, slot, series).map_or((0, 0), |quote| (quote.fix_n, quote.last_sample));
+    let late =
+        series.state != SERIES_SETTLED && now >= series.expiry.saturating_add(FALLBACK_AFTER);
+    Some(Fixing {
+        opens,
+        taken,
+        last,
+        sampling: now >= opens && (now < series.expiry || taken < MIN_SAMPLES) && !late,
+        due: taken == 0 || now - last >= SAMPLE_SPACING,
+        price_fresh: board
             .assets
             .get(series.asset as usize)
-            .is_some_and(|asset| asset.slot.is_fresh(now, MAX_PRICE_AGE));
-        let short = taken < MIN_SAMPLES;
-        let wanted = now >= window && (now < series.expiry || short);
-        let overdue = taken == 0 || now - last >= SAMPLE_OVERDUE;
-        if wanted && overdue && price_fresh {
-            actions.push(Action::Sample { slot });
+            .is_some_and(|asset| asset.slot.is_fresh(now, MAX_PRICE_AGE)),
+    })
+}
+
+/// The samples to send now: one for every series inside its fixing window
+/// (or short of its samples after it) whose last sample is at least
+/// `SAMPLE_SPACING` old. Each is one the program accepts as the keeper sees
+/// the chain: `Sample`'s refusals (`SeriesClosed`, `OutsideWindow`,
+/// `StalePrice`, `SampleTooSoon`) are all checked here first.
+pub fn samples(now: i64, table: &SeriesTable, board: &Board) -> Vec<Action> {
+    let mut actions = vec![];
+    for (slot, series) in table.series.iter().enumerate() {
+        let Some(fixing) = fixing(now, slot, series, board) else {
+            continue;
+        };
+        if fixing.sampling && fixing.due && fixing.price_fresh {
+            actions.push(Action::Sample { slot: slot as u8 });
         }
-        if now >= series.expiry {
-            let fall_back = series.state != SERIES_SETTLED && now >= series.expiry + FALLBACK_AFTER;
-            if !short || fall_back {
-                actions.push(Action::Finalize { slot });
+    }
+    actions
+}
+
+/// Seconds the sampling loop sleeps before it looks again: never more than
+/// [`SAMPLE_WAKE_MOST`] while a series is being sampled, on the second its
+/// next sample is due when that is sooner, and on the second a window
+/// opens. `board` is `None` while there is none: nothing can be sampled.
+pub fn sample_wake(now: i64, table: &SeriesTable, board: Option<&Board>) -> i64 {
+    let Some(board) = board else {
+        return SAMPLE_WAKE_MOST;
+    };
+    let mut wake = SAMPLE_IDLE;
+    for (slot, series) in table.series.iter().enumerate() {
+        let Some(fixing) = fixing(now, slot, series, board) else {
+            continue;
+        };
+        let wait = if !fixing.sampling {
+            // Not yet open; one past sampling waits for `Finalize`.
+            if now >= fixing.opens {
+                continue;
             }
+            fixing.opens - now
+        } else if !fixing.due {
+            (fixing.last + SAMPLE_SPACING - now).min(SAMPLE_WAKE_MOST)
+        } else if fixing.price_fresh {
+            // One was just sent.
+            SAMPLE_RECHECK
+        } else {
+            // Waiting for the reporter.
+            SAMPLE_WAKE_MOST
+        };
+        wake = wake.min(wait.max(1));
+    }
+    wake
+}
+
+/// Series to finalise: at expiry with enough samples, and a series never
+/// fixed that is still short a day later (it falls back).
+pub fn finalizations(now: i64, table: &SeriesTable, board: &Board) -> Vec<Action> {
+    let mut actions = vec![];
+    for (slot, series) in table.series.iter().enumerate() {
+        let Some(fixing) = fixing(now, slot, series, board) else {
+            continue;
+        };
+        if now < series.expiry {
+            continue;
+        }
+        let fall_back = series.state != SERIES_SETTLED && now >= series.expiry + FALLBACK_AFTER;
+        if fixing.taken >= MIN_SAMPLES || fall_back {
+            actions.push(Action::Finalize { slot: slot as u8 });
         }
     }
     actions
@@ -288,8 +401,60 @@ pub fn waits_for_checkpoint(state: &UserState) -> bool {
         && state.user.flags & USER_DIRTY != 0
 }
 
-/// The checkpoint to run now, start to finish, if any.
-pub fn checkpoint(now: i64, ckpt: &Checkpoint, users: &[UserState]) -> Vec<Action> {
+/// Lamports the fee payer is short of what beginning a checkpoint of
+/// `dirty_users` accounts asks for: one commit each, [`FINISH_COMMITS`] at
+/// the finish, and `min` left over. Zero when it holds enough.
+///
+/// `BeginCheckpoint` stops every buy, exit and withdrawal until
+/// `FinishCheckpoint` (`mark_user_dirty`, `request_withdrawal`), and the
+/// finish commits: a checkpoint begun by a payer that cannot pay for its
+/// commits stays open, and the product stays frozen until someone funds it.
+/// Not begun, trading goes on and only payouts beyond the last checkpoint
+/// wait.
+pub fn payer_short(payer: u64, dirty_users: u64, min: u64) -> u64 {
+    dirty_users
+        .saturating_add(FINISH_COMMITS)
+        .saturating_mul(COMMIT_LAMPORTS)
+        .saturating_add(min)
+        .saturating_sub(payer)
+}
+
+/// When checkpoints run, for `/status`. All of it follows from the
+/// checkpoint account's `finished_at`: nothing is counted or remembered by
+/// the service, so a restart changes nothing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Schedule {
+    pub finished_at: i64,
+    /// The next routine checkpoint, if accounts changed by then.
+    pub next_routine_at: i64,
+    /// The soonest one brought forward for a waiting payout can start.
+    pub next_earliest_at: i64,
+    /// Someone waits for a payout the last checkpoint does not cover.
+    pub waiting: bool,
+}
+
+pub fn schedule(ckpt: &Checkpoint, users: &[UserState], limits: &Limits) -> Schedule {
+    Schedule {
+        finished_at: ckpt.finished_at,
+        next_routine_at: ckpt.finished_at.saturating_add(limits.checkpoint_every),
+        next_earliest_at: ckpt.finished_at.saturating_add(limits.checkpoint_soonest),
+        waiting: users.iter().any(waits_for_checkpoint),
+    }
+}
+
+/// The checkpoint to run now, start to finish, if any. `payer` is the
+/// checkpoint account's balance in the rollup (0 when it could not be
+/// read): a new checkpoint is begun only when it covers it
+/// ([`payer_short`]). One already open is brought to its end whatever the
+/// payer holds: it froze the product when it began, and only its finish
+/// ends that.
+pub fn checkpoint(
+    now: i64,
+    ckpt: &Checkpoint,
+    users: &[UserState],
+    limits: &Limits,
+    payer: u64,
+) -> Vec<Action> {
     let dirty: Vec<Action> = users
         .iter()
         .filter(|state| state.user.flags & USER_DIRTY != 0)
@@ -299,10 +464,13 @@ pub fn checkpoint(now: i64, ckpt: &Checkpoint, users: &[UserState]) -> Vec<Actio
         .collect();
     let mut actions = vec![];
     if ckpt.in_progress == 0 {
-        let due = now - ckpt.finished_at >= CHECKPOINT_EVERY;
-        let waiting =
-            now - ckpt.finished_at >= CHECKPOINT_SOONEST && users.iter().any(waits_for_checkpoint);
+        let plan = schedule(ckpt, users, limits);
+        let due = now >= plan.next_routine_at;
+        let waiting = plan.waiting && now >= plan.next_earliest_at;
         if ckpt.dirty_users == 0 || !(due || waiting) {
+            return actions;
+        }
+        if payer_short(payer, ckpt.dirty_users, limits.payer_min) != 0 {
             return actions;
         }
         actions.push(Action::BeginCheckpoint);
@@ -323,14 +491,6 @@ pub fn checkpoint(now: i64, ckpt: &Checkpoint, users: &[UserState]) -> Vec<Actio
     actions
 }
 
-/// Top up the checkpoint account when its rollup balance is under this:
-/// 0.05 SOL (`PAYER_MIN_LAMPORTS`).
-pub const PAYER_MIN_LAMPORTS: u64 = 50_000_000;
-/// What one top-up sends: 0.25 SOL (`PAYER_TOPUP_LAMPORTS`).
-pub const PAYER_TOPUP_LAMPORTS: u64 = 250_000_000;
-/// What the keeper keeps on mainnet for its own fees.
-pub const KEEPER_RESERVE_LAMPORTS: u64 = 100_000_000;
-
 /// What to do about the fee payer's rollup balance.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TopUp {
@@ -345,17 +505,67 @@ pub enum TopUp {
 
 /// The top-up for a payer holding `payer` lamports in the rollup, from a
 /// keeper holding `keeper` on mainnet: `amount`, or whatever brings the
-/// payer back to `min` if that is more.
-pub fn top_up(payer: u64, keeper: u64, min: u64, amount: u64) -> TopUp {
-    if payer >= min {
+/// payer back to `floor` if that is more. The keeper keeps `reserve`.
+pub fn top_up(payer: u64, keeper: u64, floor: u64, amount: u64, reserve: u64) -> TopUp {
+    if payer >= floor {
         return TopUp::Enough;
     }
-    let send = amount.max(min - payer);
-    let needs = send.saturating_add(KEEPER_RESERVE_LAMPORTS);
+    let send = amount.max(floor - payer);
+    let needs = send.saturating_add(reserve);
     if keeper < needs {
         return TopUp::KeeperShort { needs, has: keeper };
     }
     TopUp::Send(send)
+}
+
+/// A transaction the keeper pays a mainnet fee for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Paid {
+    /// `PayWithdrawal` to an owner.
+    Pay,
+    /// A top-up of the fee payer.
+    TopUp,
+}
+
+/// Spaces the tries of each mainnet action for each account: the second no
+/// sooner than 15 s after the first, then 30 s, doubling to 15 minutes. A
+/// try is anything sent or refused; the count starts again once the action
+/// is no longer wanted (the payout landed, the payer is funded). Without it
+/// a payout mainnet keeps owing was sent again every pass, a fee each time
+/// it landed and failed.
+#[derive(Debug, Default)]
+pub struct Backoff {
+    /// Tries so far, and the second the next may go.
+    tries: HashMap<(Paid, Pubkey), (u32, i64)>,
+}
+
+impl Backoff {
+    pub const FIRST: i64 = 15;
+    pub const LONGEST: i64 = 900;
+
+    /// Whether `action` for `account` may be tried at `now`.
+    pub fn ready(&self, action: Paid, account: &Pubkey, now: i64) -> bool {
+        self.tries
+            .get(&(action, *account))
+            .is_none_or(|(_, next)| now >= *next)
+    }
+
+    /// Counts a try at `now`; answers the seconds until the next may go.
+    pub fn tried(&mut self, action: Paid, account: &Pubkey, now: i64) -> i64 {
+        let entry = self.tries.entry((action, *account)).or_insert((0, 0));
+        let wait = Self::FIRST
+            .saturating_mul(1i64 << entry.0.min(16))
+            .min(Self::LONGEST);
+        *entry = (entry.0.saturating_add(1), now.saturating_add(wait));
+        wait
+    }
+
+    /// Forgets the tries of `action` for every account not in `wanted`:
+    /// what is no longer planned went through.
+    pub fn keep(&mut self, action: Paid, wanted: &[Pubkey]) {
+        self.tries
+            .retain(|(kind, account), _| *kind != action || wanted.contains(account));
+    }
 }
 
 /// Payouts mainnet can make now. `committed_checkpoint` is mainnet's copy
@@ -441,49 +651,81 @@ mod tests {
     #[test]
     fn the_fee_payer_is_topped_up_before_it_runs_down_to_its_rent() {
         let sol = 1_000_000_000;
+        let Limits {
+            payer_min: min,
+            payer_top_up: amount,
+            keeper_reserve: reserve,
+            ..
+        } = Limits::default();
+        assert_eq!((min, amount, reserve), (sol / 20, sol / 4, sol / 10));
         // Fresh from InitSingletons it holds only what it was created with.
         let fresh = 867_200;
         assert_eq!(
-            top_up(fresh, 2 * sol, PAYER_MIN_LAMPORTS, PAYER_TOPUP_LAMPORTS),
-            TopUp::Send(PAYER_TOPUP_LAMPORTS)
+            top_up(fresh, 2 * sol, min, amount, reserve),
+            TopUp::Send(amount)
         );
         // At or above the floor nothing is sent.
-        assert_eq!(
-            top_up(
-                PAYER_MIN_LAMPORTS,
-                2 * sol,
-                PAYER_MIN_LAMPORTS,
-                PAYER_TOPUP_LAMPORTS
-            ),
-            TopUp::Enough
-        );
-        assert_eq!(
-            top_up(u64::MAX, 0, PAYER_MIN_LAMPORTS, PAYER_TOPUP_LAMPORTS),
-            TopUp::Enough
-        );
+        assert_eq!(top_up(min, 2 * sol, min, amount, reserve), TopUp::Enough);
+        assert_eq!(top_up(u64::MAX, 0, min, amount, reserve), TopUp::Enough);
         // A small configured amount still brings the payer back to the floor.
-        assert_eq!(top_up(10, 2 * sol, 1_000, 5), TopUp::Send(990));
+        assert_eq!(top_up(10, 2 * sol, 1_000, 5, reserve), TopUp::Send(990));
         // The keeper keeps its reserve: short by one lamport, nothing is sent.
-        let needs = PAYER_TOPUP_LAMPORTS + KEEPER_RESERVE_LAMPORTS;
+        let needs = amount + reserve;
+        assert_eq!(top_up(0, needs, min, amount, reserve), TopUp::Send(amount));
         assert_eq!(
-            top_up(0, needs, PAYER_MIN_LAMPORTS, PAYER_TOPUP_LAMPORTS),
-            TopUp::Send(PAYER_TOPUP_LAMPORTS)
-        );
-        assert_eq!(
-            top_up(0, needs - 1, PAYER_MIN_LAMPORTS, PAYER_TOPUP_LAMPORTS),
+            top_up(0, needs - 1, min, amount, reserve),
             TopUp::KeeperShort {
                 needs,
                 has: needs - 1
             }
         );
         assert!(matches!(
-            top_up(0, u64::MAX, u64::MAX, u64::MAX),
+            top_up(0, u64::MAX, u64::MAX, u64::MAX, 0),
             TopUp::Send(u64::MAX)
         ));
         assert!(matches!(
-            top_up(0, 0, u64::MAX, u64::MAX),
+            top_up(0, 0, u64::MAX, u64::MAX, reserve),
             TopUp::KeeperShort { .. }
         ));
+    }
+
+    /// The hosted keeper holds 0.065 SOL: under the 0.1 SOL it kept back
+    /// before the reserve was a setting, so it could never top up.
+    #[test]
+    fn the_keeper_reserve_is_the_operators_setting() {
+        let (keeper, min, amount) = (65_000_000, 20_000_000, 50_000_000);
+        assert_eq!(
+            top_up(0, keeper, min, amount, Limits::default().keeper_reserve),
+            TopUp::KeeperShort {
+                needs: 150_000_000,
+                has: keeper
+            }
+        );
+        assert_eq!(
+            top_up(0, keeper, min, amount, 10_000_000),
+            TopUp::Send(amount)
+        );
+        // The reserve is kept to the lamport.
+        assert_eq!(
+            top_up(0, keeper, min, amount, 15_000_000),
+            TopUp::Send(amount)
+        );
+        assert_eq!(
+            top_up(0, keeper, min, amount, 15_000_001),
+            TopUp::KeeperShort {
+                needs: 65_000_001,
+                has: keeper
+            }
+        );
+        // The floor is what the next checkpoint costs on top of the least
+        // the payer keeps: a payer between the two is topped up to it.
+        let floor = min + payer_short(0, 40, 0);
+        assert_eq!(floor, 63_000_000);
+        assert_eq!(top_up(min, sol(), floor, 5, 0), TopUp::Send(43_000_000));
+    }
+
+    fn sol() -> u64 {
+        1_000_000_000
     }
 
     #[test]
@@ -674,91 +916,227 @@ mod tests {
         table
     }
 
+    /// The on-chain sample crank counts its runs for 25 to 50 ms slots and
+    /// would spend them in about 12 minutes of a rollup's 10 ms slots: the
+    /// keeper never schedules one, whatever the series and whenever it looks.
     #[test]
-    fn the_crank_is_scheduled_once_from_a_minute_before_the_window() {
+    fn no_crank_is_ever_scheduled() {
         let expiry = HOUR;
-        let window = expiry - FIXING_WINDOW;
+        let opens = expiry - FIXING_WINDOW;
+        // From before the minute a crank used to be scheduled in to after
+        // the fallback deadline.
+        let lead = buffer::series::SCHEDULE_LEAD;
+        let times = (opens - 2 * lead..expiry + 60)
+            .step_by(7)
+            .chain((expiry + 60..expiry + FALLBACK_AFTER + 120).step_by(601));
+        let mut seen = 0;
+        for now in times {
+            for state in [SERIES_OPEN, SERIES_SAMPLING, SERIES_SETTLED] {
+                for nonce in [[0; 8], [7; 8]] {
+                    for taken in [0, 50, MIN_SAMPLES] {
+                        let mut table = one_series(state, expiry);
+                        table.series[0].crank_nonce = nonce;
+                        let board = board(now, taken, now - 60);
+                        let mut actions = samples(now, &table, &board);
+                        actions.extend(finalizations(now, &table, &board));
+                        for action in actions {
+                            seen += 1;
+                            match action {
+                                Action::Sample { slot: 0 } | Action::Finalize { slot: 0 } => {}
+                                other => panic!("{other:?} at {now}"),
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(seen > 1_000);
+        // In the minute before the window, where the crank was scheduled:
+        // nothing at all.
         let table = one_series(SERIES_OPEN, expiry);
-        let early = window - SCHEDULE_LEAD - 1;
-        assert_eq!(fixings(early, &table, &board(early, 0, 0)), vec![]);
-        let at = window - SCHEDULE_LEAD;
-        assert_eq!(
-            fixings(at, &table, &board(at, 0, 0)),
-            vec![Action::ScheduleSample {
-                slot: 0,
-                series_id: 1
-            }]
-        );
-        // The series keeps its crank's nonce: not again, whoever made it.
-        let mut cranked = table;
-        cranked.series[0].crank_nonce = [7; 8];
-        assert_eq!(fixings(at, &cranked, &board(at, 0, 0)), vec![]);
-        // From expiry on there is nothing left to schedule.
-        let actions = fixings(expiry, &table, &board(expiry, 0, 0));
-        assert!(!actions
-            .iter()
-            .any(|a| matches!(a, Action::ScheduleSample { .. })));
+        for now in opens - lead..opens {
+            let board = board(now, 0, 0);
+            assert_eq!(samples(now, &table, &board), vec![]);
+            assert_eq!(finalizations(now, &table, &board), vec![]);
+        }
     }
 
     #[test]
-    fn the_keeper_samples_when_the_crank_does_not() {
+    fn the_keeper_samples_a_series_in_its_window_every_spacing() {
         let expiry = HOUR;
-        let window = expiry - FIXING_WINDOW;
-        // The crank exists: the keeper samples only when it does not.
-        let mut table = one_series(SERIES_SAMPLING, expiry);
-        table.series[0].crank_nonce = [7; 8];
+        let opens = expiry - FIXING_WINDOW;
+        let table = one_series(SERIES_OPEN, expiry);
         let sample = vec![Action::Sample { slot: 0 }];
         // The window opens with no sample yet.
-        assert_eq!(fixings(window, &table, &board(window, 0, 0)), sample);
-        // The crank sampled ten seconds ago: leave it to the crank.
-        let now = window + 100;
-        assert_eq!(fixings(now, &table, &board(now, 9, now - 10)), vec![]);
-        // Twenty seconds without one: the keeper steps in.
-        assert_eq!(fixings(now, &table, &board(now, 9, now - 20)), sample);
-        // Without a fresh price a sample would be refused: wait for the reporter.
+        assert_eq!(samples(opens, &table, &board(opens, 0, 0)), sample);
+        // Nine seconds after the last the program would refuse one
+        // (`SampleTooSoon`); at ten it is due.
+        let now = opens + 100;
+        assert_eq!(samples(now, &table, &board(now, 9, now - 9)), vec![]);
+        assert_eq!(samples(now, &table, &board(now, 9, now - 10)), sample);
+        // A crank's nonce on the series changes nothing: the keeper samples.
+        let mut cranked = one_series(SERIES_SAMPLING, expiry);
+        cranked.series[0].crank_nonce = [7; 8];
+        assert_eq!(samples(now, &cranked, &board(now, 9, now - 10)), sample);
+        // Without a fresh price a sample would be refused (`StalePrice`):
+        // wait for the reporter.
         let stale = board(now - 11, 9, now - 20);
-        assert_eq!(fixings(now, &table, &stale), vec![]);
+        assert_eq!(samples(now, &table, &stale), vec![]);
+        assert_eq!(sample_wake(now, &table, Some(&stale)), SAMPLE_WAKE_MOST);
         // A board entry of another listing counts as no samples.
         let mut other = board(now, 50, now);
         other.quotes[0].series_id = 2;
-        assert_eq!(fixings(now, &table, &other), sample);
-        // Before the window: nothing.
-        let before = window - 1;
-        assert_eq!(fixings(before, &table, &board(before, 0, 0)), vec![]);
+        assert_eq!(samples(now, &table, &other), sample);
+        // The last second of the window is sampled.
+        let last = expiry - 1;
+        assert_eq!(samples(last, &table, &board(last, 9, last - 10)), sample);
+    }
+
+    /// The sampling loop as `service::run` drives it, against `Sample` as
+    /// the program runs it on the rollup's clock, `skew` seconds behind the
+    /// keeper's: the samples a whole window ends with.
+    fn sampled_in_a_window(skew: i64) -> u32 {
+        let expiry = HOUR;
+        let opens = expiry - FIXING_WINDOW;
+        let table = one_series(SERIES_OPEN, expiry);
+        let (mut taken, mut last) = (0, 0);
+        let mut chain_now = opens - 100;
+        while chain_now < expiry {
+            let now = chain_now + skew;
+            let board = board(now, taken, last);
+            for action in samples(now, &table, &board) {
+                assert_eq!(action, Action::Sample { slot: 0 });
+                let in_window = chain_now >= opens && chain_now < expiry;
+                if in_window && (taken == 0 || chain_now - last >= SAMPLE_SPACING) {
+                    taken += 1;
+                    last = chain_now;
+                }
+            }
+            let wake = sample_wake(now, &table, Some(&board));
+            assert!(wake >= 1, "{wake} at {now}");
+            if now >= opens && now < expiry {
+                assert!(wake <= SAMPLE_WAKE_MOST, "{wake} at {now}");
+            }
+            chain_now += wake;
+        }
+        taken
+    }
+
+    /// A pass every 10 s with a 20 s fallback took at most 90 samples of
+    /// the 108 a fixing needs. Waking when the next sample is due takes all
+    /// 180 the window has room for, and stays well above 108 on a clock a
+    /// few seconds off the rollup's.
+    #[test]
+    fn the_sampling_loop_fills_the_window() {
+        assert_eq!(FIXING_WINDOW / SAMPLE_SPACING, 180);
+        assert_eq!(sampled_in_a_window(0), 180);
+        for skew in [-3, -2, -1, 1, 2, 3] {
+            let taken = sampled_in_a_window(skew);
+            assert!(taken >= 135 && taken > MIN_SAMPLES, "{taken} at {skew}");
+        }
+        // The loop sleeps to the second a window opens and to the second
+        // the next sample is due, and looks soon after one it sent.
+        let expiry = HOUR;
+        let opens = expiry - FIXING_WINDOW;
+        let table = one_series(SERIES_OPEN, expiry);
+        let wake = |now: i64, taken, last| sample_wake(now, &table, Some(&board(now, taken, last)));
+        assert_eq!(wake(opens - 3_600, 0, 0), SAMPLE_IDLE);
+        assert_eq!(wake(opens - 12, 0, 0), 12);
+        assert_eq!(wake(opens - 1, 0, 0), 1);
+        assert_eq!(wake(opens, 0, 0), SAMPLE_RECHECK);
+        assert_eq!(wake(opens + 2, 1, opens), SAMPLE_WAKE_MOST);
+        assert_eq!(wake(opens + 7, 1, opens), 3);
+        assert_eq!(wake(opens + 10, 1, opens), SAMPLE_RECHECK);
+        // No board yet: look again soon. Nothing listed: idle.
+        assert_eq!(sample_wake(opens, &table, None), SAMPLE_WAKE_MOST);
+        let empty = zeroed::<SeriesTable>();
+        assert_eq!(
+            sample_wake(opens, &empty, Some(&board(opens, 0, 0))),
+            SAMPLE_IDLE
+        );
+    }
+
+    #[test]
+    fn a_series_outside_its_window_is_left_alone() {
+        let expiry = HOUR;
+        let opens = expiry - FIXING_WINDOW;
+        let table = one_series(SERIES_OPEN, expiry);
+        // Before the window (`OutsideWindow`), to the second.
+        for now in [opens - 30 * DAY, opens - 60, opens - 1] {
+            assert_eq!(samples(now, &table, &board(now, 0, 0)), vec![]);
+        }
+        // After expiry with enough samples (`OutsideWindow`): only the
+        // finalisation is left.
+        let full = board(expiry, MIN_SAMPLES, expiry - 10);
+        assert_eq!(samples(expiry, &table, &full), vec![]);
+        assert_eq!(sample_wake(expiry, &table, Some(&full)), SAMPLE_IDLE);
+        // Never fixed and still short when it may fall back: no sample may
+        // turn that into a late fixing, and the program refuses one.
+        let late = expiry + FALLBACK_AFTER;
+        let short = board(late, 40, expiry - 10);
+        assert_eq!(
+            samples(late - 1, &table, &board(late - 1, 40, expiry - 10)).len(),
+            1
+        );
+        assert_eq!(samples(late, &table, &short), vec![]);
+        assert_eq!(
+            finalizations(late, &table, &short),
+            vec![Action::Finalize { slot: 0 }]
+        );
+        // Free, fallen back, or settled with its fixing (`SeriesClosed`).
+        let mut fixed_board = board(opens + 100, 20, opens);
+        for state in [SERIES_FREE, SERIES_FALLBACK] {
+            let table = one_series(state, expiry);
+            assert_eq!(samples(opens + 100, &table, &fixed_board), vec![]);
+            assert_eq!(
+                sample_wake(opens + 100, &table, Some(&fixed_board)),
+                SAMPLE_IDLE
+            );
+        }
+        fixed_board.quotes[0].settle_price = 150_000_000;
+        let settled = one_series(SERIES_SETTLED, expiry);
+        assert_eq!(samples(opens + 100, &settled, &fixed_board), vec![]);
+        // Of two series only the one in its window is sampled.
+        let now = opens + 100;
+        let mut two = one_series(SERIES_OPEN, expiry + DAY);
+        two.series[3] = series(2, 0, SERIES_OPEN, expiry);
+        let mut board = board(now, 0, 0);
+        board.quotes[3] = Quote::empty(2);
+        assert_eq!(samples(now, &two, &board), vec![Action::Sample { slot: 3 }]);
     }
 
     #[test]
     fn a_series_is_finalised_at_expiry_completed_late_or_left_to_fall_back() {
         let expiry = HOUR;
-        let mut table = one_series(SERIES_SAMPLING, expiry);
-        table.series[0].crank_nonce = [7; 8];
+        let table = one_series(SERIES_SAMPLING, expiry);
         let finalize = vec![Action::Finalize { slot: 0 }];
-        // Enough samples and a crank still sampling: finalise at expiry,
-        // not a second before.
+        // Enough samples: finalise at expiry, not a second before.
         let full = |now: i64| board(now, MIN_SAMPLES, now - 5);
-        assert_eq!(fixings(expiry - 1, &table, &full(expiry - 1)), vec![]);
-        assert_eq!(fixings(expiry, &table, &full(expiry)), finalize);
+        assert_eq!(finalizations(expiry - 1, &table, &full(expiry - 1)), vec![]);
+        assert_eq!(finalizations(expiry, &table, &full(expiry)), finalize);
         // Short at expiry: keep sampling, do not finalise.
         let now = expiry + 500;
         let short = board(now, MIN_SAMPLES - 1, now - 30);
+        assert_eq!(finalizations(now, &table, &short), vec![]);
         assert_eq!(
-            fixings(now, &table, &short),
+            samples(now, &table, &short),
             vec![Action::Sample { slot: 0 }]
         );
         // Still short a day later with no price to sample: fall back.
         let later = expiry + FALLBACK_AFTER;
         let dead = board(later - 3_600, 40, expiry - 10);
-        assert_eq!(fixings(later - 1, &table, &dead), vec![]);
-        assert_eq!(fixings(later, &table, &dead), finalize);
+        assert_eq!(finalizations(later - 1, &table, &dead), vec![]);
+        assert_eq!(samples(later - 1, &table, &dead), vec![]);
+        assert_eq!(finalizations(later, &table, &dead), finalize);
         // Finished series need nothing.
         for state in [SERIES_FALLBACK, SERIES_FREE] {
             let table = one_series(state, expiry);
-            assert_eq!(fixings(later, &table, &full(later)), vec![]);
+            assert_eq!(finalizations(later, &table, &full(later)), vec![]);
         }
         let mut fixed_board = full(later);
         fixed_board.quotes[0].settle_price = 150_000_000;
         let settled = one_series(SERIES_SETTLED, expiry);
-        assert_eq!(fixings(later, &settled, &fixed_board), vec![]);
+        assert_eq!(finalizations(later, &settled, &fixed_board), vec![]);
     }
 
     #[test]
@@ -770,13 +1148,16 @@ mod tests {
         let mut empty = board(now, 0, 0);
         empty.quotes[0] = Quote::EMPTY;
         assert_eq!(
-            fixings(now, &settled, &empty),
+            samples(now, &settled, &empty),
             vec![Action::Sample { slot: 0 }]
         );
+        assert_eq!(finalizations(now, &settled, &empty), vec![]);
+        assert!(sample_wake(now, &settled, Some(&empty)) <= SAMPLE_WAKE_MOST);
         // With its samples back it is finalised again.
         let refilled = board(now, MIN_SAMPLES, now - 10);
+        assert_eq!(samples(now, &settled, &refilled), vec![]);
         assert_eq!(
-            fixings(now, &settled, &refilled),
+            finalizations(now, &settled, &refilled),
             vec![Action::Finalize { slot: 0 }]
         );
     }
@@ -852,24 +1233,41 @@ mod tests {
         state
     }
 
+    /// A fee payer that covers any checkpoint of these tests.
+    const FUNDED: u64 = 1_000_000_000;
+    const LIMITS: Limits = Limits {
+        checkpoint_every: 3_600,
+        checkpoint_soonest: 300,
+        payer_min: 50_000_000,
+        payer_top_up: 250_000_000,
+        keeper_reserve: 100_000_000,
+    };
+    const CHECKPOINT_SOONEST: i64 = LIMITS.checkpoint_soonest;
+
+    /// The checkpoint planned under the default settings by a funded payer.
+    fn planned(now: i64, ckpt: &Checkpoint, users: &[UserState]) -> Vec<Action> {
+        checkpoint(now, ckpt, users, &LIMITS, FUNDED)
+    }
+
     #[test]
     fn a_checkpoint_runs_hourly_while_accounts_changed() {
+        assert_eq!(LIMITS, Limits::default());
         let mut ckpt = zeroed::<Checkpoint>();
         ckpt.finished_at = HOUR;
         let users = [dirty(1), user(2), dirty(3)];
         ckpt.dirty_users = 2;
         // Under an hour and nobody waiting: nothing.
-        assert_eq!(checkpoint(HOUR + 3_599, &ckpt, &users), vec![]);
+        assert_eq!(planned(HOUR + 3_599, &ckpt, &users), vec![]);
         let whole = vec![
             Action::BeginCheckpoint,
             Action::CheckpointUser { owner: [1; 32] },
             Action::CheckpointUser { owner: [3; 32] },
             Action::FinishCheckpoint,
         ];
-        assert_eq!(checkpoint(HOUR + 3_600, &ckpt, &users), whole);
+        assert_eq!(planned(HOUR + 3_600, &ckpt, &users), whole);
         // Nothing changed: no checkpoint, however long it has been.
         ckpt.dirty_users = 0;
-        assert_eq!(checkpoint(HOUR + 9 * DAY, &ckpt, &[user(1)]), vec![]);
+        assert_eq!(planned(HOUR + 9 * DAY, &ckpt, &[user(1)]), vec![]);
     }
 
     #[test]
@@ -886,16 +1284,13 @@ mod tests {
         state.ticket.requested_total = 150;
         state.receipt.paid_total = 100;
         assert!(waits_for_checkpoint(&state));
-        let actions = checkpoint(HOUR + CHECKPOINT_SOONEST, &ckpt, &[state]);
+        let actions = planned(HOUR + CHECKPOINT_SOONEST, &ckpt, &[state]);
         assert_eq!(actions.first(), Some(&Action::BeginCheckpoint));
         assert_eq!(actions.last(), Some(&Action::FinishCheckpoint));
         // Fully payable from the record, or nothing asked: no hurry.
         state.ticket.requested_total = 100;
         assert!(!waits_for_checkpoint(&state));
-        assert_eq!(
-            checkpoint(HOUR + CHECKPOINT_SOONEST, &ckpt, &[state]),
-            vec![]
-        );
+        assert_eq!(planned(HOUR + CHECKPOINT_SOONEST, &ckpt, &[state]), vec![]);
         // Unpaid, but the account did not change since its record: a
         // checkpoint would not help.
         let mut clean = state;
@@ -924,7 +1319,7 @@ mod tests {
         state.ticket.requested_total = 300;
         assert!(waits_for_checkpoint(&state));
         assert_eq!(
-            checkpoint(HOUR + CHECKPOINT_SOONEST, &ckpt, &[state]),
+            planned(HOUR + CHECKPOINT_SOONEST, &ckpt, &[state]),
             vec![
                 Action::BeginCheckpoint,
                 Action::CheckpointUser { owner: [1; 32] },
@@ -952,10 +1347,10 @@ mod tests {
         assert!(waits_for_checkpoint(&state));
         // The next pass and every one for five minutes: nothing.
         for after in [10, 20, 60, CHECKPOINT_SOONEST - 1] {
-            assert_eq!(checkpoint(HOUR + after, &ckpt, &[state]), vec![]);
+            assert_eq!(planned(HOUR + after, &ckpt, &[state]), vec![]);
         }
         assert_eq!(
-            checkpoint(HOUR + CHECKPOINT_SOONEST, &ckpt, &[state]),
+            planned(HOUR + CHECKPOINT_SOONEST, &ckpt, &[state]),
             vec![
                 Action::BeginCheckpoint,
                 Action::CheckpointUser { owner: [1; 32] },
@@ -972,7 +1367,7 @@ mod tests {
         ckpt.dirty_remaining = 1;
         // One of two was written before the restart.
         assert_eq!(
-            checkpoint(HOUR, &ckpt, &[user(1), dirty(2)]),
+            planned(HOUR, &ckpt, &[user(1), dirty(2)]),
             vec![
                 Action::CheckpointUser { owner: [2; 32] },
                 Action::FinishCheckpoint
@@ -982,16 +1377,173 @@ mod tests {
         ckpt.dirty_users = 0;
         ckpt.dirty_remaining = 0;
         assert_eq!(
-            checkpoint(HOUR, &ckpt, &[user(1), user(2)]),
+            planned(HOUR, &ckpt, &[user(1), user(2)]),
             vec![Action::FinishCheckpoint]
         );
         // An account the keeper does not know is still flagged: write what
         // it knows and look again, since the finish would be refused.
         ckpt.dirty_remaining = 2;
         assert_eq!(
-            checkpoint(HOUR, &ckpt, &[dirty(2)]),
+            planned(HOUR, &ckpt, &[dirty(2)]),
             vec![Action::CheckpointUser { owner: [2; 32] }]
         );
+    }
+
+    /// `BeginCheckpoint` refuses every buy, exit and withdrawal until
+    /// `FinishCheckpoint`, and each step between commits at the fee payer's
+    /// cost. Begun by a payer that could not pay for them, a checkpoint
+    /// stayed open and the product frozen until someone funded it.
+    #[test]
+    fn a_checkpoint_is_not_begun_that_the_fee_payer_cannot_pay_for() {
+        let mut ckpt = zeroed::<Checkpoint>();
+        ckpt.finished_at = HOUR;
+        ckpt.dirty_users = 2;
+        let users = [dirty(1), dirty(2)];
+        let due = HOUR + LIMITS.checkpoint_every;
+        // Two users and the three accounts of the finish at 0.001 SOL each,
+        // and the least the payer keeps.
+        let needs = 5 * COMMIT_LAMPORTS + LIMITS.payer_min;
+        assert_eq!(payer_short(needs, 2, LIMITS.payer_min), 0);
+        assert_eq!(payer_short(needs - 1, 2, LIMITS.payer_min), 1);
+        assert_eq!(payer_short(0, 2, LIMITS.payer_min), needs);
+        assert_eq!(payer_short(0, 0, 0), 3 * COMMIT_LAMPORTS);
+        assert_eq!(payer_short(u64::MAX, u64::MAX, u64::MAX), 0);
+        assert_eq!(payer_short(0, u64::MAX, u64::MAX), u64::MAX);
+        let begins = |payer: u64| checkpoint(due, &ckpt, &users, &LIMITS, payer);
+        assert_eq!(begins(needs).first(), Some(&Action::BeginCheckpoint));
+        assert_eq!(begins(needs).len(), 4);
+        // One lamport short, dry, or unread (0): nothing at all is sent, so
+        // nothing is frozen.
+        for payer in [needs - 1, LIMITS.payer_min, 867_200, 0] {
+            assert_eq!(begins(payer), vec![]);
+        }
+        // Neither for a waiting payout, nor however overdue it is.
+        let mut waiting = dirty(1);
+        waiting.user.flags |= USER_TICKET_AHEAD;
+        waiting.ticket.requested_total = 2;
+        assert!(waits_for_checkpoint(&waiting));
+        assert_eq!(
+            checkpoint(due + 30 * DAY, &ckpt, &[waiting, dirty(2)], &LIMITS, 0),
+            vec![]
+        );
+        // The floor is the operator's.
+        let lean = Limits {
+            payer_min: 0,
+            ..LIMITS
+        };
+        assert_eq!(
+            checkpoint(due, &ckpt, &users, &lean, 5 * COMMIT_LAMPORTS).len(),
+            4
+        );
+        // One already open froze the product when it began: it is finished
+        // whatever the payer holds, since only its finish ends that.
+        ckpt.in_progress = 1;
+        ckpt.dirty_remaining = 2;
+        assert_eq!(
+            checkpoint(due, &ckpt, &users, &LIMITS, 0),
+            vec![
+                Action::CheckpointUser { owner: [1; 32] },
+                Action::CheckpointUser { owner: [2; 32] },
+                Action::FinishCheckpoint
+            ]
+        );
+    }
+
+    /// The hosted settings: every 6 hours, 2 hours at the soonest. The rule
+    /// reads the checkpoint account's finish time and nothing else, so the
+    /// same answer comes after a restart, and no count of the day's
+    /// checkpoints is kept.
+    #[test]
+    fn checkpoint_spacing_follows_the_settings_and_the_last_finish() {
+        let limits = Limits {
+            checkpoint_every: 21_600,
+            checkpoint_soonest: 7_200,
+            ..LIMITS
+        };
+        let mut ckpt = zeroed::<Checkpoint>();
+        ckpt.finished_at = HOUR;
+        ckpt.dirty_users = 1;
+        let quiet = [dirty(1)];
+        let mut waiting = dirty(1);
+        waiting.user.flags |= USER_TICKET_AHEAD;
+        waiting.ticket.requested_total = 2;
+        let waiting = [waiting];
+        let runs = |ckpt: &Checkpoint, after: i64, users: &[UserState]| {
+            !checkpoint(HOUR + after, ckpt, users, &limits, FUNDED).is_empty()
+        };
+        // Routine: not at the default hour, at six.
+        assert!(
+            !runs(&ckpt, 3_600, &quiet)
+                && !runs(&ckpt, 21_599, &quiet)
+                && runs(&ckpt, 21_600, &quiet)
+        );
+        // Brought forward: not at the default five minutes, at two hours.
+        assert!(
+            !runs(&ckpt, 300, &waiting)
+                && !runs(&ckpt, 7_199, &waiting)
+                && runs(&ckpt, 7_200, &waiting)
+        );
+        assert_eq!(
+            schedule(&ckpt, &waiting, &limits),
+            Schedule {
+                finished_at: HOUR,
+                next_routine_at: HOUR + 21_600,
+                next_earliest_at: HOUR + 7_200,
+                waiting: true,
+            }
+        );
+        assert!(!schedule(&ckpt, &quiet, &limits).waiting);
+        // Each finish moves both: a user asking again every minute gets one
+        // brought-forward checkpoint per two hours, 12 a day, not 288.
+        ckpt.finished_at = HOUR + 7_200;
+        assert!(!runs(&ckpt, 7_200 + 7_199, &waiting) && runs(&ckpt, 2 * 7_200, &waiting));
+        // A soonest longer than the routine interval cannot hold the
+        // routine back.
+        let odd = Limits {
+            checkpoint_every: 600,
+            checkpoint_soonest: 7_200,
+            ..LIMITS
+        };
+        assert!(!checkpoint(HOUR + 7_200 + 600, &ckpt, &waiting, &odd, FUNDED).is_empty());
+        // Never finished one (a fresh deployment): due at once.
+        ckpt.finished_at = 0;
+        assert!(runs(&ckpt, 0, &quiet));
+    }
+
+    #[test]
+    fn tries_of_a_mainnet_action_are_spaced_doubling_from_15_s_to_15_min() {
+        let mut backoff = Backoff::default();
+        let (a, b) = ([1; 32], [2; 32]);
+        let mut now = HOUR;
+        assert!(backoff.ready(Paid::Pay, &a, now));
+        let mut waits = vec![];
+        for _ in 0..9 {
+            let wait = backoff.tried(Paid::Pay, &a, now);
+            // Not a second before, whatever the pass.
+            assert!(!backoff.ready(Paid::Pay, &a, now));
+            assert!(!backoff.ready(Paid::Pay, &a, now + wait - 1));
+            assert!(backoff.ready(Paid::Pay, &a, now + wait));
+            now += wait;
+            waits.push(wait);
+        }
+        assert_eq!(waits, [15, 30, 60, 120, 240, 480, 900, 900, 900]);
+        // Per action and per account.
+        assert!(backoff.ready(Paid::Pay, &b, HOUR) && backoff.ready(Paid::TopUp, &a, HOUR));
+        assert_eq!(backoff.tried(Paid::TopUp, &a, now), Backoff::FIRST);
+        assert_eq!(backoff.tried(Paid::Pay, &b, now), Backoff::FIRST);
+        // The payout to `a` landed (it is no longer planned): its count
+        // starts again; `b`'s and the top-up's stand.
+        backoff.keep(Paid::Pay, &[b]);
+        assert!(backoff.ready(Paid::Pay, &a, now));
+        assert_eq!(backoff.tried(Paid::Pay, &a, now), Backoff::FIRST);
+        assert_eq!(backoff.tried(Paid::Pay, &b, now), 30);
+        assert_eq!(backoff.tried(Paid::TopUp, &a, now), 30);
+        backoff.keep(Paid::TopUp, &[]);
+        assert_eq!(backoff.tried(Paid::TopUp, &a, now), Backoff::FIRST);
+        // Thousands of tries later it still answers.
+        for _ in 0..100 {
+            assert!(backoff.tried(Paid::Pay, &b, i64::MAX) <= Backoff::LONGEST);
+        }
     }
 
     #[test]
