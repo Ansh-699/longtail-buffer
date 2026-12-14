@@ -1,177 +1,269 @@
 # Buffer · Long Tail Consumer
 
-**What would you give up to absorb the first 10% of a loss?** Compare holding SOL, bitcoin or Tesla xStock with a capped, cash-settled position in test USDC. Buffer lets you try the trade-off before putting money at risk.
+Buffer sells a 30-day position on the price of SOL or bitcoin, settled in test USDC. The first 10% of a fall in SOL costs the buyer nothing. For bitcoin it is the first 5%. Gains are paid up to a cap that is fixed at purchase. Losses beyond the buffer are the buyer's. A pool of test USDC takes the other side of every position.
 
-[Open Buffer](https://buffer.ansht.in) · [Try SOL](https://buffer.ansht.in/buy/SOL) · [Inspect the pool](https://buffer.ansht.in/status) · [Devnet evidence](#hosted-devnet-rehearsal--13-december-2026)
+**It runs on Solana devnet with test tokens that have no value.** [buffer.ansht.in](https://buffer.ansht.in) reads and writes program [`8ceWva1v3vLf9c6xCVaRfggi8nHaqp277f7ZAnJttcwn`](https://explorer.solana.com/address/8ceWva1v3vLf9c6xCVaRfggi8nHaqp277f7ZAnJttcwn?cluster=devnet). Custody is on Solana. Trading is in a MagicBlock rollup (`devnet-as`). Every balance the site shows is read from those two.
 
-The website uses live CoinGecko data and simulated cash. It cannot accept deposits of real funds. The deployed Solana program and the separate funded devnet run use test tokens.
+[Open the site](https://buffer.ansht.in) · [Buy SOL](https://buffer.ansht.in/buy/SOL) · [Status](https://buffer.ansht.in/status) · [The journey on devnet](#the-journey-on-devnet-14-dec-2026) · [What is not verified](#what-is-not-verified)
 
-## A two-minute walkthrough
+## What a visitor can do today
 
-1. Choose SOL. Enter **45** under **Maximum loss at expiry**. With the 10% buffer, $100 would lose $90 if SOL went to zero. The order stays disabled until the amount fits. Select **Use $50.00 within limit**. The size rounds down to whole cents and cannot exceed your practice cash.
-2. Under **What if a recent move repeats?**, try either swing. Buffer finds the largest decline from an earlier high and rise from an earlier low in 30 days of daily CoinGecko samples. The buttons set a hypothetical expiry move to the nearest whole percent. Compare the payout with holding the asset outright. The dates are UTC.
-3. Open a sample position, change the price and settle. A $50 position with a 10% buffer pays $45 after a 20% fall. If the price rises above the cap you give up the excess gain. Early exit pricing is separate and can lose more.
-4. Open **Positions** for cash and exit requests, **Earn** for liquidity, then **Status** to reconcile the pool. The stated loss limit covers one position at expiry and assumes the contract pays. It cannot cover counterparty, oracle or smart contract failure.
+1. **Connect a wallet.** The site lists the Wallet Standard wallets installed in the browser (Phantom, Solflare, Backpack). Set the wallet to devnet. It needs no SOL.
+2. **Get test USDC and deposit.** On [Positions](https://buffer.ansht.in/positions), "Get 1,000 test USDC" asks the faucet. "Open account and deposit" then takes one signature. A relayer in the site's Worker pays the Solana fee and the rent of the account. The first deposit is at least 20 USDC.
+3. **Buy.** On [Buy](https://buffer.ansht.in), choose SOL (10% buffer) or bitcoin (5% buffer) and an amount of 20 USDC or more. The wallet signs in the rollup, which charges no fee. The cap on the page is the cap of the position once the purchase lands.
+4. **Exit, withdraw, close.** On Positions, "Exit now" asks for an early exit, which the service fills at its model's value less a 0.5% spread. "Withdraw" sends the cash to the wallet on Solana. "Close account" returns the rent of the account to the relayer.
 
-![Practice position sized from a $45 loss budget](docs/screenshots/buy-sol.png)
+These four steps ran on 14 Dec 2026 against the live site from script wallets that held 0 SOL ([below](#the-journey-on-devnet-14-dec-2026)). Nobody has yet done them with a real Phantom, Solflare or Backpack extension.
 
-**13 Dec 2026 · Consumer preview.** Run `pnpm dev` with the program ID and mint unset and a CoinGecko Pro API key supplied as the server environment variable `COINGECKO_API_KEY`. The browser requests `/api/market` every minute. Choose SOL, BTC or [Tesla xStock](https://buffer.ansht.in/buy/TSLA) to see its current spot price and 30-day history. Its modeled cap uses annualized volatility estimated from those hourly prices. Opening a position locks its entry price and cap. The slider sets a hypothetical price at expiry so you can compare the payout against holding the asset. Missing or stale quotes disable new positions for that asset.
+Limits a visitor can meet, all per UTC day: 5 new accounts, 10 faucet grants, 10 relayed transactions per wallet. One new series per asset is listed at 16:05 UTC and can be bought for 24 hours, so nothing is buyable between 16:00 and 16:05 UTC.
 
-Positions lets you deposit and withdraw practice cash, manage up to eight positions, request or cancel an exit and simulate settlement. Early exits and pool share values use the latest spot and volatility. Earn lets you supply and redeem shares. Status reconciles all $12,000 of practice capital. A session journal with the market inputs needed to replay those actions expires 20 hours after the first action. You can clear it sooner with Reset practice. Practice mode never requests a signature.
+| Choose an asset | Size a position |
+| --- | --- |
+| ![Home page with posted SOL and BTC prices and their caps](docs/screenshots/home.png) | ![Buy SOL page with the payoff chart, the cap and the amount](docs/screenshots/buy-sol.png) |
 
-How it works includes a separate calculator for 7 and 30 days, three buffers, adjustable volatility and tokenized Tesla (Tesla xStock). It defaults to realized volatility when available. Moving the volatility slider substitutes your own assumption. The zero-drift model uses a 45 basis point budget and the service’s volatility stress band. A modeled cap below 2% produces no quote. Only the 30-day terms on the home page open practice positions. Tesla xStock uses a 10% buffer and the token’s own price feed. It has no on-chain listing, ownership rights or dividends in this simulation. The configured network and hedge backtest still support only SOL and BTC.
+| The pool | Status |
+| --- | --- |
+| ![Earn page with the pool's value and what a provider is exposed to](docs/screenshots/earn.png) | ![Status page with the price board, the four series, the pool and the service](docs/screenshots/status.png) |
 
-On a configured network, the Positions page opens the account on the first deposit, shows available wallet funds and pending withdrawals, and blocks paused or unaffordable transfers. For a devnet test mint only, set NEXT_PUBLIC_CLUSTER=devnet and NEXT_PUBLIC_ENABLE_FAUCET=1 with FAUCET_KEYPAIR_JSON on the server to enable the test-token button. Pool redemptions accept a percentage of the shares and show the expected payment before signing.
+Captured from https://buffer.ansht.in on 14 Dec 2026 at 11:06 UTC with headless Chrome, 1280 px wide, no wallet connected. The prices and caps are the ones posted to the rollup at that minute.
 
-The hosted app uses practice balances. Live deposits and trading are disabled there. The configured app offers email login only and requests an embedded Solana wallet. Wallet creation is off in Privy, so orders and transfers stay disabled without a linked embedded wallet. The [local signed browser check](docs/runbook.md#check-the-browser-and-on-chain-receipts) uses disposable wallets and a local identity issuer. Real Privy signing still needs verification. The backtest supports only 30-day SOL at 10% and BTC at 5%, with a hedge. The hedger runs on paper. Do not use real funds.
+## What is running
 
-| Choose an asset | Follow positions | Check collateral |
+| Part | Where | What it does |
 | --- | --- | --- |
-| ![Asset selector](docs/screenshots/home.png) | ![Positions, withdrawals and receipts](docs/screenshots/positions.png) | ![Pool cash and reserves](docs/screenshots/status.png) |
+| Program `8ceW…ttcwn` | Solana devnet, with five account kinds delegated to the rollup | custody, positions, the pool, checkpoints, payouts |
+| `bufferd`, the Rust service | a VM, behind `https://api.ansht.in/buffer` | posts CoinGecko prices every 4 s, quotes the caps, lists the daily 30-day SOL and BTC series, fills early exits, runs checkpoints |
+| Worker `longtail-buffer` | Cloudflare, at buffer.ansht.in | serves the pages, the relayer, the faucet and the read-only routes. [`deploy/cloudflare/README.md`](deploy/cloudflare/README.md) lists the routes, the limits and what a day can cost |
 
-Captured with Chrome against a local production build in practice mode. Browser tests supply deterministic market fixtures so captures contain no provider data. Run `CAPTURE_DIR=docs/screenshots pnpm test:browser` to refresh these images.
+The test USDC mint is `9NoBAm4WJ5zhJ4BYGXD9L3PuNmJh12Uqzwm2A5UZr129`. On 14 Dec 2026 at 10:57 UTC the pool held 12,001.43 test USDC against 12,000 shares, with nothing set aside for open positions.
+
+## The journey on devnet, 14 Dec 2026
+
+[`scripts/journey.mjs`](scripts/journey.mjs) makes the visit a wallet's owner would make. It calls the site's faucet and relayer, builds every transaction with the site's own client code, and checks each result on chain. It never sends SOL to the wallet. Two runs, both against https://buffer.ansht.in.
+
+**Run 1: a fresh wallet holding 0 SOL.** Wallet `A837KPM2MVvXb8gJqHFeAUGgwYqPemx6URPYPGcnhGDG`, a key made in memory. 10:37:35 to 10:37:58 UTC. Result: PASS, 5 of 5 steps. The wallet held 0 lamports before and after. A fresh wallet does not buy: an account that traded can be closed only after the next checkpoint, and this key is gone when the run ends.
+
+| Step | Layer | Signed by | Result | Transaction |
+| --- | --- | --- | --- | --- |
+| Faucet grant | Solana | the faucet | 1,000 test USDC in the wallet | [wpU9fp1J…](https://explorer.solana.com/tx/wpU9fp1JpT4x1zxrz5KLjoQCAw5LKLABahEGzAK26DoEGzDu45YUZTVEknSe1KgoqF37cUUL7K9jV6pHUkg12bS?cluster=devnet) |
+| Open account and deposit 200 | Solana | the wallet; the relayer pays | the relayer paid 9,034,400 lamports, 10,000 of it fees | [5sY8BkUm…](https://explorer.solana.com/tx/5sY8BkUmhq564c8iEmQpm1LRKm6WcvtvoUmEjigw5DZBPd4djy7DZpQ3tRQZZYWtPNGoXrMs2vhHsr2Wr3XoQS2M?cluster=devnet) |
+| Request withdrawal of 200 | rollup | the wallet | fee 0 | [2gUYqDHQ…](https://explorer.solana.com/tx/2gUYqDHQdZuqTuu5xMhc1GuentjQ1sb5Wsz9cvLrwfSh8MVy22gLvaiCDpTbiUxFmJwG1jntN6tsGjvEu3V6K3aZ?cluster=custom&customUrl=https%3A%2F%2Fdevnet-as.magicblock.app) (rollup transaction) |
+| Withdrawal paid | Solana | the rollup's validator, as the request's post-commit action | 200 test USDC back in the wallet, in the same second | [4E89PxQD…](https://explorer.solana.com/tx/4E89PxQDuAFeZKqHsRNTuzJ8Fnjg2LU5a9EoXFXRwHVFqarPzJkg3sVCrQX3X8aGNpugpM6WCjjV64Tdg9kt8uTg?cluster=devnet) |
+| Release account | rollup | the wallet | the empty account leaves the rollup | [3ZBDfR1r…](https://explorer.solana.com/tx/3ZBDfR1rdcXrWc8b95Mn8nLLYkyoujzHQhYmGbZ88ghQLrecnURMXFHYTLgucUMzL5T2Q1ee6p7pgKo2uQgJ15FS?cluster=custom&customUrl=https%3A%2F%2Fdevnet-as.magicblock.app) (rollup transaction) |
+| Close account | Solana | the wallet; the relayer pays | the three accounts' 2,760,400 lamports of rent back to the relayer, less a 10,000 fee | [3Jfo8ezD…](https://explorer.solana.com/tx/3Jfo8ezD8W2iTYzJtf4g8MSGpEVAm7AjRdqFQ4FyNqcdRw7Y6JXCCtbwie4Wu9dDHVsBrHZSzQutCH686TvnM7AT?cluster=devnet) |
+
+**Run 2: a persistent test wallet.** Wallet `6rv3ZFYavNpxBs3GV3ryR2ZT3UL6dzFLhDMrdRfQ5mkw`, also holding 0 SOL. 10:38:16 to 10:38:46 UTC. Result: every step up to the withdrawal passed. Closing this account was still waiting for the next checkpoint when this was written. The service's schedule put that checkpoint no earlier than 15:29:19 UTC on 14 Dec.
+
+| Step | Layer | Signed by | Result | Transaction |
+| --- | --- | --- | --- | --- |
+| Faucet grant | Solana | the faucet | 1,000 test USDC in the wallet | [3gpyphai…](https://explorer.solana.com/tx/3gpyphaiyf1A8EG7B4V3LZTyLPGC6XEhPx4eyGU1RCLxqW49ivwAndzqAYtZiRWAqHGEJ9o83rQUBggqFGPPTGE3?cluster=devnet) |
+| Open account and deposit 200 | Solana | the wallet; the relayer pays | cash 200 USDC in the rollup | [PY1QLZbP…](https://explorer.solana.com/tx/PY1QLZbPgNnFaeX57uCVSXUjFBGR4EovHyjbBzVwVdVHJ7WqvqZRmPjA9Bxfi8UgT2BaNxvyiKYfHTwLag96P3T?cluster=devnet) |
+| Buy 20 of the 30-day SOL series | rollup | the wallet | series 3, struck at $57.29, cap 870 bps as quoted. The pool set aside 1.74 USDC | [2qP3mqZm…](https://explorer.solana.com/tx/2qP3mqZmvHuxUxaGancUVeG8JSXY4UrVPb2MSiYTUKkMR9CzCRUwSPA5L4ipE2LAeRjo99C3aY4p2KPqbbq4UQSv?cluster=custom&customUrl=https%3A%2F%2Fdevnet-as.magicblock.app) (rollup transaction) |
+| Request exit | rollup | the wallet | least acceptable 19.477635 USDC | [Rjy79GNa…](https://explorer.solana.com/tx/Rjy79GNaFFUj3KZG6YAU4UDoxYAiP5CXY9b4u21vz4k1ZSeQcME22ajFer2zaAitijw2hDxRPnsZGggLTbqTYBJ?cluster=custom&customUrl=https%3A%2F%2Fdevnet-as.magicblock.app) (rollup transaction) |
+| Exit filled | rollup | the service's reporter key | paid 19.575513 USDC | [55zRZHp8…](https://explorer.solana.com/tx/55zRZHp8aYSkzhgeGbowiNrXjFfXoxSjU8vp3JZbzRT3cD94cYA4R4oyAmpRgygZANsee1aWukQvPzVtaLgfro9T?cluster=custom&customUrl=https%3A%2F%2Fdevnet-as.magicblock.app) (rollup transaction) |
+| Request withdrawal of 199.575513 | rollup | the wallet | fee 0 | [2BxzWVUn…](https://explorer.solana.com/tx/2BxzWVUn6PRoZwDG7NXK3epWCm7MLhVktQkP5AxLSiqfXABE6eXHx4YkFTutZa3zKkbMbzVaUBVkQUXsi3hWe6pR?cluster=custom&customUrl=https%3A%2F%2Fdevnet-as.magicblock.app) (rollup transaction) |
+| Withdrawal paid | Solana | the rollup's validator, as the request's post-commit action | 199.575513 test USDC in the wallet, which then held 999.575513 | [3HLosSrg…](https://explorer.solana.com/tx/3HLosSrgtKH6sqYmiRMxdPgtroDsz9me9NhFiMNAkDgvYhYUDj2PGPtRGvEnEcXnV42fMSgYsGNyMZjwSCejbX7e?cluster=devnet) |
+| Close account | | | waiting for the next checkpoint when this was written | |
+
+The exit paid 19.58 for a position bought three seconds earlier for 20. That is how an early exit is priced. The service fills it at its model's value of the position less the 0.5% exit spread, and the model values a new position below its price because the quoted cap is below the fair one. At 10:55 UTC the service quoted 8.7% for that series against a fair cap of 14.4%.
+
+A rollup link opens Solana Explorer pointed at the rollup's RPC, the way the site and the script link it. The evidence files are the script's own JSON reports of the two runs. [`docs/cost.md`](docs/cost.md) has what each transaction cost.
+
+The same day at 11:00 UTC, `node deploy/cloudflare/verify.mjs https://buffer.ansht.in` passed its 63 read-only checks of the pages, the routes, the service and the relayer.
+
+### Earlier on devnet, 13 Dec 2026
+
+A funded rehearsal ran `scripts/devnet-live.mjs` against the same program with `bufferd` started by hand. A fresh wallet [deposited 12,100 test tokens](https://explorer.solana.com/tx/2SHKjXNsa9VaogJiTjkvRAd7BygdCzQKhFc46H5a93kC8XnH1RUKfaZP54kG99iEhwwmrg5UAuWmTKQoWRdfiLxS?cluster=devnet), supplied 12,000 to the pool, bought 50 with a 10% buffer and exited early. The [payout](https://explorer.solana.com/tx/WX7AfzRi2YRYiadrshcguV35UcxdR12UDhK2VbW8wfb9nCLAZi7X9Ye753bZJDJMTZCq22E7zjJT3C9uzYdM5Zv?cluster=devnet) returned 98.925299 test tokens, and a [retry](https://explorer.solana.com/tx/3Q6B2hzyHdH7D3mbgoZKoBRbYw82RgsV2VFfnoLgnRH3LyVQikhYdsbLtiH1ubDEoJYrxfqPGL38KK6W96GZyjHU?cluster=devnet) left that balance unchanged. The downloaded program binary matched the tested build. Those 12,000 are the pool the site shows today.
+
+## What is not verified
+
+* **A real wallet extension.** Phantom, Solflare and Backpack have not been tried by a person. What has run: script wallets through the site's endpoints (above), and a stand-in Wallet Standard wallet in headless Chrome against a local ledger (`scripts/signed/run.sh`). A wallet may warn about a rollup transaction, because it checks it against Solana, where the account is delegated. Whether any of the three does is not known.
+* **A position held to expiry on devnet.** No series has reached its fixing yet. The first fixing window opens on 11 Jan 2027 at 15:30 UTC, for the two series listed on 13 Dec, which hold no positions. The first series a visitor could have bought on this site fixes on 12 Jan 2027 from 15:30 UTC. Sampling, `Finalize` and `SettlePosition` have run only on local ledgers and a local rollup.
+* **Closing an account that traded.** Run 2's close was pending when this was written.
+* **Pool redemptions on devnet.** `LpDeposit` ran on devnet on 13 Dec. `LpRequestRedeem` and `LpRedeem` have run only locally.
+* **A paid commit.** The checkpoint `bufferd` ran on devnet on 14 Dec at 09:29 UTC cost the fee account nothing. MagicBlock's plan charges 0.001 SOL a commit after 25 free ones per account. No commit of this deployment has been charged that yet, so the price is unconfirmed.
+* **A rollup restart or reset on devnet.**
+* **Email login.** The code path for Privy exists and is off on the hosted site. It has run only against stand-ins.
+* **The setup below from a clean clone at this commit.** The commands are the ones CI runs. They were not re-run for this document.
+
+## Known limits
+
+* **30-day series only**, SOL at a 10% buffer and bitcoin at a 5% buffer. The other buffers are posted with a cap of zero, which the program refuses to sell.
+* **Caps come from the service's model**, inside bounds the program checks. `bufferd` prices a cap with Black-76 from a volatility estimated on 30 days of hourly CoinGecko prices, and one reporter key posts it. The program refuses a cap above the series' limit (30% for SOL, 20% for bitcoin), a buy on a price older than 10 seconds, and a buy on a quote older than 30 seconds. It cannot check that the cap is fair.
+* **The pool is unhedged on devnet.** The Earn page says: "On devnet the pool is unhedged. Unhedged, the model expects it to lose about 3% per position on average. Test tokens only." The figure is the backtest's mean for an unhedged pool: a loss of 3.01% of notional per SOL position at a 10% buffer and 0.66% per bitcoin position at a 5% buffer (`services/bufferd/src/risk.rs`).
+* **One price source.** The hosted service polls CoinGecko's REST price every 30 seconds and posts while the quote is under 2 minutes old. Someone who sees the market move first can buy on a stale strike.
+* **Withdrawals can wait.** A first request in a checkpoint period is paid at once. Gains and repeat requests are paid after the next checkpoint. The hosted service runs one every 6 hours, or 2 hours after the last one when a payout is waiting.
+* **An unfunded fee account pauses the product.** The checkpoint account pays for every commit in the rollup. When it cannot cover the next checkpoint, none is begun, the pages show "Paused", and buying, exits and withdrawals wait until it is topped up.
+* **Opening an account costs the relayer SOL that does not come back.** An open costs it 9,034,400 lamports. 10,000 are fees, 2,760,400 return at the close, and 125,040 returned when the account left the rollup. The remaining 6,138,960 went to the delegation program. One close has been observed (`docs/cost.md`).
+* **Trust in the reporter.** A reporter key in the wrong hands can walk a price inside the program's move cap and cost the pool up to everything it has set aside, at most 80% of its capital. `docs/architecture.md` has the bounds and why they are not tighter.
+* **Not handled:** a rollup reset that lands between the commits of one checkpoint.
+* **Not a mainnet product.** The program is unaudited. A product like this is regulated in most places, and nothing here is an offer. Settling real money on CoinGecko prices would need a written agreement or a second source.
 
 ## Setup
 
-Clone these sibling directories first. The hosted practice preview works without installing a wallet.
+A judge needs nothing installed to use the site. To run the checks, clone the two repositories side by side. `rollup-kit` is the shared library and must sit next to this repository.
 
 ```sh
 git clone https://github.com/Ansh-699/longtail-rollup-kit.git rollup-kit
-git -C rollup-kit checkout 393ccc8f37169e34152902b6f7e5bac47e758cb0
 git clone https://github.com/Ansh-699/longtail-buffer.git buffer
-cd buffer
+# the kit at the commit CI pins
+git -C rollup-kit checkout "$(sed -n 's/^ *ref: //p' buffer/.github/workflows/ci.yml | head -1)"
+(cd rollup-kit && pnpm install --frozen-lockfile)
+cd buffer && pnpm install --frozen-lockfile
 ```
 
+Needs Node 24.10 or later and pnpm 10. The Rust steps need Rust and the Solana CLI with `cargo-build-sbf` (CI installs Agave 4.2.1). The browser steps need Chrome. Nothing needs a key or a `.env` file until the last block.
 
-Needs Rust, the Solana CLI with `cargo-build-sbf` (4.5.0 and platform-tools v1.57 were used), Node 24.10 or later and pnpm 10, and the `@magicblock-labs/ephemeral-validator` npm package installed globally for the delegation tests.
+**Look at the live deployment.** Read-only unless you pass `--send`.
 
 ```sh
-# rollup-kit must sit next to this repository, with its TypeScript built:
-#   <dir>/rollup-kit   <dir>/buffer
-(cd ../rollup-kit && pnpm install)
-npm i -g @magicblock-labs/ephemeral-validator@2.0.3    # MagicBlock's real delegation program, for the tests
+node deploy/cloudflare/verify.mjs https://buffer.ansht.in   # pages, routes, service, relayer: asks, sends nothing
+node scripts/journey.mjs                                    # prints the journey's plan: no network, no key
+node scripts/journey.mjs --fresh --send                     # run 1 above, with a new key made in memory
+```
 
-export CARGO_INCREMENTAL=0
-export PATH="$HOME/.local/share/solana/install/active_release/bin:$PATH"
-cp .env.example .env    # names only; fill what you use. Nothing below needs a value.
+The last command spends one of the day's 5 new accounts and one of its 10 faucet grants. It exits 3 and spends nothing when the day's allowance is used up.
 
-# The program and its tests
-cargo build-sbf --manifest-path programs/buffer/Cargo.toml --features bpf-entrypoint --sbf-out-dir target/deploy
-REQUIRE_REAL_DLP=1 cargo test -p buffer --features runtime-tests   # 22 unit + 113 on the built .so
-cargo test -p pricing -p bufferd                                   # 23 + 63 (5 more need a key, below)
+**Build and test, as CI does** (`.github/workflows/ci.yml`).
 
-# The client, the app and its checks
-pnpm install
-pnpm test                 # 80 app, client and route checks plus 3 script checks
-pnpm typecheck
-pnpm build                # Next.js production build
-pnpm start -p 3917 &      # then:
-node scripts/check-attribution.mjs http://127.0.0.1:3917
-pnpm test:browser          # Chrome with fixture quotes, no program or mint configured
-bash scripts/signed/run.sh # Chrome, Next.js relay and local Agave validator
-bash scripts/signed/run.sh settle  # Surfpool 1.7, expiry and fallback on a local clock
-bash scripts/check-bundle.sh
+```sh
 bash scripts/secret-scan.sh
+cargo test -p pricing -p bufferd
 
-# Dry runs: print every instruction, read no key, need no network
+# the program, then every instruction in LiteSVM against the built .so
+npm i -g @magicblock-labs/ephemeral-validator@2.0.3    # MagicBlock's delegation program, for the delegation tests
+cargo build-sbf --manifest-path programs/buffer/Cargo.toml --features bpf-entrypoint --sbf-out-dir target/deploy
+REQUIRE_REAL_DLP=1 cargo test -p buffer --features runtime-tests
+
+pnpm typecheck
+pnpm test                                              # client, app model, relayer and faucet tests
+node --test scripts/journey.test.mjs                   # the journey's own rules: 12 tests, no network
+
+# the site, built with the public devnet values
+set -a; . deploy/cloudflare/devnet.env; set +a
+pnpm exec next build --webpack && bash scripts/check-bundle.sh
+pnpm start -p 3917 &
+node scripts/check-attribution.mjs http://127.0.0.1:3917
+
+pnpm test:quotes               # Chrome against fixture RPC: quotes, stale data, the service banners
+bash scripts/signed/run.sh     # Chrome signs deposits, pool moves, exits and withdrawals on a local Agave validator
+```
+
+A site built this way reads the devnet deployment. Its relayer and faucet answer 503 until you give them keys of your own, and `/api/service` needs `BUFFERD_STATUS_URL` (below).
+
+**Dry runs.** Each prints every instruction it would send, reads no key and needs no network.
+
+```sh
 node scripts/init.mjs
+node scripts/devnet-setup.mjs --step fund --to 11111111111111111111111111111111:0.1
 node scripts/devnet-e2e.mjs
 node scripts/devnet-live.mjs
 node scripts/local-e2e.mjs
+```
 
-# The whole path on a local MagicBlock rollup (about 8.7 GB free, 14.4 GB for the fixing; one run at a time): docs/runbook.md
+**With a CoinGecko key** (`COINGECKO_API_KEY`, `COINGECKO_PLAN=pro`) in the environment:
 
-# With a CoinGecko key (COINGECKO_API_KEY, COINGECKO_PLAN=pro) in the environment:
-cargo test -p bufferd live -- --ignored --nocapture                # 4 REST tests and one live stream check
+```sh
+cargo test -p bufferd live -- --ignored --nocapture
 cargo run -p bufferd -- backtest --asset solana --days max --from 2021-01-01 --buffers 5,10,20 --edges 0,35,100 --no-margin-too
 ```
 
-`docs/runbook.md` covers deploying and running; `docs/architecture.md` the accounts, the 32 instructions, the arithmetic and the invariants; `docs/backtest.md` the backtest and the edge; `docs/cost.md` rent, commits and the CoinGecko budget.
+[`docs/runbook.md`](docs/runbook.md) covers operating the hosted deployment and rehearsing on a local rollup. [`docs/architecture.md`](docs/architecture.md) has the accounts, the 32 instructions, the arithmetic and the invariants. [`docs/backtest.md`](docs/backtest.md) has the backtest and the edge. [`docs/cost.md`](docs/cost.md) has rent, fees and the CoinGecko budget.
 
-### Configured quote checks
+### Configuration: `.env.example`
 
-Run `pnpm test:quotes` from a clean checkout with dependencies installed and Chrome available. This rebuilds the app with the public program, validator and mint from the ABI fixture, then starts a temporary server on loopback port 3926. Rebuild before returning to practice mode. Playwright supplies the account data and blocks external traffic. It checks the cap and payoff for both assets, stale marks, expired prices, unavailable RPC responses and a stalled request. A failed read clears the affected balances and quotes. The app polls again automatically. No wallet is connected.
+[`.env.example`](.env.example) lists every name, with no values. `.env`, `.env.*` and `.dev.vars` are gitignored, and `scripts/secret-scan.sh` fails on any of them in the tree.
 
-## What is verified and what is not
+| Group | Names | Who reads them |
+| --- | --- | --- |
+| Market data | `COINGECKO_API_KEY`, `COINGECKO_PLAN`, `CG_PER_MINUTE`, `CG_MONTHLY_BUDGET`, `CG_STREAM`, `PRICE_POLL_S`, `SOURCE_MAX_AGE_S`, `POST_WHEN_AGE_S`, `POST_WHEN_MOVED_BPS`, `ONCHAIN_TOKEN_SOL`, `ONCHAIN_TOKEN_BTC` | `bufferd`. The Worker reads `COINGECKO_API_KEY` as a secret |
+| Pricing | `QUOTE_EDGE_BPS`, `QUOTE_USE_FUNDING`, `HEDGER` | `bufferd` |
+| The chain | `BUFFER_PROGRAM_ID`, `BUFFER_MINT`, `MAGICBLOCK_VALIDATOR`, `L1_RPC_URL`, `L1_SEND_URL`, `ER_RPC_URL` | `bufferd` and the scripts |
+| Keys of the service | `REPORTER_KEYPAIR_FILE`, `KEEPER_KEYPAIR_FILE` (paths of files only their owner can read). `REPORTER_KEYPAIR_JSON` and `KEEPER_KEYPAIR_JSON` are for tests | `bufferd` |
+| Checkpoints and the fee account | `CHECKPOINT_EVERY_S`, `CHECKPOINT_SOONEST_S`, `PAYER_MIN_LAMPORTS`, `PAYER_TOPUP_LAMPORTS`, `KEEPER_RESERVE_LAMPORTS`, `HTTP_BIND` | `bufferd` |
+| The site, public, set at build time | `NEXT_PUBLIC_CLUSTER`, `NEXT_PUBLIC_BUFFER_PROGRAM_ID`, `NEXT_PUBLIC_BUFFER_MINT`, `NEXT_PUBLIC_MAGICBLOCK_VALIDATOR`, `NEXT_PUBLIC_L1_RPC_URL`, `NEXT_PUBLIC_ER_RPC_URL`, `NEXT_PUBLIC_BUFFERD_STATUS_URL`, `NEXT_PUBLIC_ENABLE_FAUCET`, `NEXT_PUBLIC_PRIVY_APP_ID` | the Next.js build. The hosted values are in `deploy/cloudflare/devnet.env` |
+| The Worker's secrets | `RELAYER_KEYPAIR_JSON`, `FAUCET_KEYPAIR_JSON`, `COINGECKO_API_KEY`, `L1_RPC_URL`, and `PRIVY_APP_SECRET` with `PRIVY_APP_ID` for the email login that is off | the Worker, and `next dev` or `next start` on one machine |
+| The Worker's variables | `BUFFERD_STATUS_URL`, `RELAY_DAILY_OPENS`, `RELAY_OPENS_PER_WALLET`, `RELAY_DAILY_TX`, `RELAY_TX_PER_WALLET_DAY`, `FAUCET_DAILY_GRANTS` | the Worker. The hosted values are in `deploy/cloudflare/wrangler.json` |
+| Scripts | `KEYPAIR`, `VALIDATOR` | `scripts/*.mjs`. A key file is read only with `--send` |
 
-| Claim | How it was checked (10–12 Dec 2026) |
-| --- | --- |
-| The program builds for SBF (125 KB) | `cargo build-sbf`, cargo-build-sbf 4.5.0, platform-tools v1.57 (Equinox pins 4.1.0 and v1.54; not tried) |
-| Every instruction runs with its refusals, in local mode | `REQUIRE_REAL_DLP=1 cargo test -p buffer --features runtime-tests`: 135 passed, 113 of them LiteSVM tests on the built `.so` across custody, buy and settle, exit, pool and checkpoint, plus 22 unit tests |
-| Nobody can block the board or the sample crank by funding an address first | Before round 5 both addresses were known in advance (`["board"]`; a crank seed of the slot and listing id), and a LiteSVM test showed a stranger's lamports there refusing `InitBoard` and `ScheduleSample` with `AddressTaken` on every try (0f67dad). Now each is made at a nonce the keeper picks, kept by its parent (the checkpoint account, the series): a funded nonce is refused and the next one makes the account (`runtime_rollup`), and every instruction finds the board through the checkpoint's nonce, whatever it is (`runtime_buy_settle`; mutations of each new line caught). On the local rollup see below |
-| Only the program's upgrade authority can initialise it | `InitConfig` takes the program's ProgramData account and calls rollup-kit's `require_upgrade_authority` first (`runtime_custody`: another program's ProgramData, a non-loader account, another signer, the authority not signing and disabled upgrades are each refused, and nothing is created). On the local rollup a stranger's `InitConfig` is refused with `Unauthorized` before the authority's goes through |
-| A pool redemption request cannot be kept as a standing exit | before the fix a request made 30 days earlier still redeemed (a failing test first); now a request can be completed for a day after its delay and then lapses (`RedeemExpired`). `runtime_pool` pins the month-old refusal and both edges of the window, and fails when the lapse is removed from the program (checked on 11 Dec 2026) |
-| No instruction takes an account it should refuse | `runtime_substitution.rs`: every account slot of 30 of the 32 instructions (not the two one-time initialisers), filled in turn with every other account of the test world (another signer for a signature), the instruction's own other accounts included, is refused unless the slot is unread in local mode or the substitute holds the same role. Two mutations (no vault check in `Deposit`, no reporter check in `FillExit`) were each caught |
-| Delegation on create works against MagicBlock's real delegation program | 3 of the 16 rollup-mode tests load `DELeGG...so` from the installed `@magicblock-labs/ephemeral-validator` 2.0.3 package; with `REQUIRE_REAL_DLP=1` a missing binary fails the run instead of skipping. The other rollup-mode tests (commits, the payout action, release, the ephemeral board, the sample crank) run against rollup-kit's mock Magic program and a recorder in Hydra's place, each recorded call compared with the official crate's serialisation |
-| The whole path on MagicBlock's own rollup software, on this machine | `scripts/local-e2e.mjs` on rollup-kit's `scripts/local-rollup.sh`: a local `mb-test-validator` with MagicBlock's programs, the rollup (`ephemeral-validator` 2.0.3, 50 ms slots) and Hydra's `hydra-cranker`. On 11 Dec 2026, on `@solana/kit` 8.6.0: plain 30 of 30 checks, `--crank` with the crank runner 36 of 36, `--fixing` 33 of 33 and `--fixing --crank` 39 of 39. Delegation on create and the rollup picking the accounts up; the fee payer's top-up arriving 251 to 253 ms after the mainnet transaction; the ephemeral board (220,032 lamports); a buy refused with `CapBelowMin`, one bought and exited; checkpoints landing on mainnet in about 250 ms; the withdrawal commit and its payout action; `PayWithdrawal` by hand paying nothing twice; the vault holding exactly what is owed. Costs and timings in `docs/cost.md`. Round 5 (11 Dec 2026, the board and the crank at a nonce): plain 31 of 31, `--crank` 38 of 38, and `--crank --squat` 41 of 41, in which a stranger funded the board's and the crank's old fixed addresses and the address of the first nonce tried for each (refused with `AddressTaken`, the next nonce made each) and then their addresses once they existed (the board took a price and the crank its samples). Devnet is still untested |
-| A series fixes, settles and pays a gain on the rollup | `--fixing` (11 Dec 2026): a second position (100 USDC, 10% buffer, struck at 150) through its whole 30-minute window. The script's 108 samples landed in 1 ms (median), none refused; `Finalize` at expiry made the fixing the average (151 USDC); `SettlePosition` paid the payoff (100.666666 USDC); the checkpoint carried it to mainnet and the user was paid 300.666666 USDC there, the vault left holding exactly what is still owed. With `--fixing --crank` Hydra alone took the samples (below) and the same settlement and payout followed. Before these runs `Finalize`, `SettlePosition` and a gain's payout had run only in LiteSVM  Not re-run at round 5's program: the launcher's disk guard refused `--fixing` three times (it asks 14.34 GB free for a 35-minute run and found 12.68 to 12.73 GB). At round 5 the fixing's sampling, `Finalize` and `SettlePosition` through the nonce'd board ran in LiteSVM, and the crank's first samples on the rollup (`--crank`) |
-| One user cannot drain the fee payer with withdrawal requests | the round-2 review's finding, proved in LiteSVM before the fix (20 one-atom requests had the checkpoint account pay for 20 commits) and bounded: one paid withdrawal commit per user per checkpoint period (`runtime_rollup`, the property walk; two mutations caught). On the local rollup the first request's commit with its action cost the checkpoint account 6,000 lamports; six more in the period cost it 0 and committed nothing; the next checkpoint carried them and `PayWithdrawal` paid them, once |
-| Hydra's crank samples the fixing on its own | on the local rollup with Hydra's crank runner. Before the fix Hydra ran the crank the moment it was created, 30 s before its window, got `OutsideWindow` ten times in about half a second and parked it for good: 0 samples. The crank now sends `Sample` in a quiet form that ends without a change when a sample is not due (`runtime_buy_settle`); with it Hydra took three samples within 19 s of the window opening, nobody else sending `Sample`, and the runs at a stale price afterwards did not park it. With rollup-kit's start slot (11 Dec 2026) the crank's first run is one interval after it is made (it used to run twice at once, and on a rollup at slot millions it would have spent every run in a burst before the window). Over a whole window (`--fixing --crank`): scheduled a minute early, it ran 180 times exactly 200 slots (10.0 s) apart, skipped quietly until the window opened, was never parked, and alone took the 108 samples in 1,070 s; its 225-byte account cost the checkpoint account 9,120 lamports and its runs nothing more  Round 5: the crank runs every 100 slots, half the sample spacing, and 744 times. At 200 slots, equal to the spacing, a LiteSVM test that plays Hydra's runs with nobody else sampling showed a window ending short of its 108 samples whenever slots were not exactly 50 ms: 85 to 105 at 25 to 48 ms (Hydra measured 44 ms locally), 90 at 100 ms; at 100 slots it fixes the series by expiry at every slot time from 25 to 100 ms. On the local rollup (`--crank`, 50 ms slots) the 258-byte crank ran once an interval from 100 slots after it was made and took three samples 19 to 22 s into the window |
-| The money invariants hold over random histories | `runtime_property.rs`: eleven seeded walks of 300 steps over deposits, buys, exits, fixings, fallbacks, pool moves, fees, checkpoints, payouts from mainnet's copies (withdrawal requests that wait for a checkpoint included) and rollup resets, with a reporter and keeper that also attempt what they must not be able to do |
-| An early exit pays no more than the payoff at purchase, up to half a lock after 15 days | `position.rs` unit tests and `runtime_exit.rs` (a fill above the ramp right after buying is refused; halfway through the ramp a quarter of the lock is the most). Three one-line mutations of the ramp (always half a lock, no recorded life, no upper clamp) were each caught |
-| The exit ceiling does not cap honest exits, and the pool mark range is as tight as the program can check | `cargo test -p bufferd quoter`: Black-76 marks at 60 to 120% volatility, prices 30% either side, every age: never capped with volatility unchanged or higher; capped by under 6% of the lock after a quarter less volatility, under 30% after it halves, and only before the ramp ends; honest pool marks reach within 1% of both mark bounds (`docs/architecture.md`) |
-| The TypeScript client matches the program byte for byte | `abi_fixtures.rs` writes one successful instruction of each of the 32 kinds, account bytes, layouts, constants and payoffs from a LiteSVM run; `pnpm test` rebuilds and decodes them, and the Rust test fails when the fixture is stale |
-| The service's decisions | `cargo test -p bufferd` runs 63 offline tests covering the rollup destination check, risk limits, hedger, quoter (fair and quoted caps, the edge parameter), keeper (including the fee payer's top-up, which no longer sends another while one is still landing, and the checkpoint it brings forward for withdrawals waiting on their ticket: it used to leave them for the hourly one, then brought one forward on every 10 s pass for a one-atom request; now no sooner than five minutes after the last, each with a failing test first), market readings, backtest and its edge sweep |
-| The keeper pays no fee for a payout that cannot land | Round 4's review suspected it; a keeper pass against a JSON-RPC stand-in showed it first: an owner owed 100 USDC with no USDC token account got a `PayWithdrawal` sent on every pass, and feed-kit sends with `skipPreflight`, so each lands as a failed transaction and costs its fee. On the local rollup (`local-keeper.mjs`, before the fix): 32 failed transactions of the keeper's in 326 s, 160,000 lamports. Now the keeper reads each owner's token account and sends nothing while withdrawals are paused or to one that is closed or frozen |
-| `scripts/deploy.mjs` builds and tests what it deploys | Round 4's review suspected step 2; run as printed with a throwaway id it failed: the tests were built without the id and loaded the deployable binary at the placeholder, so all 112 LiteSVM tests were refused with `IncorrectProgramId`. Now step 1 builds into `target/release-<id>` and step 2 tests that binary built with the same id; run as printed: 133 passed |
-| bufferd decodes every CoinGecko response it uses | `cargo test -p bufferd live -- --ignored` with a paid key: 4 REST tests and one live stream check, all passed. `simple/price` with update times; on-chain prices of wSOL and cbBTC within 1% of them; 30 days of hourly closes (721 bars) giving a volatility; the daily history back before 2021; SOL and BTC perpetuals in `/derivatives` (19 and 50) all carrying funding and open interest. The decoders are feed-kit's, which has its own live tests |
-| The backtest on six years of data | `bufferd backtest` with the key, daily closes from 2021 for SOL and bitcoin, 30 day terms, buffers 5/10/20%, eight edges, margin on and off, 0% and 10% hedge funding: four calls. See [method and commands](docs/backtest.md) |
-| The pricing maths | `cargo test -p pricing`: 22 tests and golden vectors the client's `mark.ts` reproduces |
-| The app builds, serves, and attributes its data | `pnpm build` (Next 16.3.5, 9 routes; rebuilt on `@solana/kit` 8.6.0 on 11 Dec 2026, checks passed again); `next start` on a private port; `node scripts/check-attribution.mjs`: 25 checks passed (every page answers 200 and links "Data by CoinGecko API" and "On-chain data provided by GeckoTerminal"; the API routes refuse an unknown asset, a relay without a key or a login, and a faucet without a key). `features/buffer/attribution.test.ts` fails if a page, or a card that shows market data, lacks the attribution |
-| No secret reaches the browser | `bash scripts/check-bundle.sh` after `pnpm build`, run twice: once built with no keys, once built with the CoinGecko key in the environment. Neither found a secret's name or a key-shaped string in the 190 client files, nor the key's value anywhere in the shipped build (`.next` without its cache). Turbopack had written the key's value into its local build cache (`.next/cache`, never served); the script deletes that cache when it finds a secret there, and it did |
-| bufferd runs against the rollup | `scripts/local-keeper.mjs` on the local stack (11 Dec 2026), 15 of 15: the script only sets up and watches. bufferd's keeper topped the fee payer up from mainnet (250,000,000 lamports, in the rollup 754 ms after it started) and created the board; its reporter posted prices; after a pool deposit the keeper listed a 30-day SOL series and the quoter quoted it; the keeper checkpointed the provider; a user's first withdrawal was paid by its action, and the six requests after it, which wait for a checkpoint, were carried by the keeper's checkpoint and paid by its payout pass 19.3 s after the last of them (that keeper checkpointed on the next pass; re-run the same day with the five-minute floor, 15 of 15: the keeper's checkpoint came 300 s after the provider's and the waiting requests were paid 309.5 s after the last of them, with one top-up sent); `/status` showed the top-up and `/healthz` answered 200. CoinGecko's key was in the launcher's environment only  Round 5 (11 Dec 2026): 16 of 16 at f31c4dd, the keeper making the board at a nonce and the reporters finding it through the checkpoint account; a user who closed his USDC token account before asking for 50 USDC back cost the keeper no transaction in 326 s (before the fix: 32 failed `PayWithdrawal` transactions, 160,000 lamports) |
-| The kit's additions are used, not copied | `Data.i32`, `decodeRelayRequest` and `coSign` (the relayer now checks the owner's signature cryptographically; a forged signature is refused, mutation-checked), feed-kit's `market_chart`, `derivatives`, `MarketChart` and `DerivativeTicker`. The local copies are deleted |
-
-### Hosted devnet rehearsal · 13 December 2026
-
-[Program 8ceWva1v3vLf9c6xCVaRfggi8nHaqp277f7ZAnJttcwn](https://explorer.solana.com/address/8ceWva1v3vLf9c6xCVaRfggi8nHaqp277f7ZAnJttcwn?cluster=devnet) passed 134 deployment-specific checks. Its downloaded binary matched the tested build. On MagicBlock devnet-as, `bufferd` posted live CoinGecko data and quoted the SOL series. A fresh wallet [deposited 12,100 test tokens](https://explorer.solana.com/tx/2SHKjXNsa9VaogJiTjkvRAd7BygdCzQKhFc46H5a93kC8XnH1RUKfaZP54kG99iEhwwmrg5UAuWmTKQoWRdfiLxS?cluster=devnet), supplied 12,000 to the pool, bought 50 with a 10% buffer and exited early. The [payout](https://explorer.solana.com/tx/WX7AfzRi2YRYiadrshcguV35UcxdR12UDhK2VbW8wfb9nCLAZi7X9Ye753bZJDJMTZCq22E7zjJT3C9uzYdM5Zv?cluster=devnet) returned 98.925299 test tokens. A [retry](https://explorer.solana.com/tx/3Q6B2hzyHdH7D3mbgoZKoBRbYw82RgsV2VFfnoLgnRH3LyVQikhYdsbLtiH1ubDEoJYrxfqPGL38KK6W96GZyjHU?cluster=devnet) left that balance unchanged. The ephemeral board was absent on Solana before and after the trade. The daemon ran for this rehearsal only. The public website stays in practice mode.
-
-Still unverified
-
-* Hosted expiry sampling, settlement after 30 days, paid commits beyond the free allowance and a validator restart.
-* The funding interval: `/derivatives` reports a funding rate per interval of each venue and does not say how long the interval is. The quoter's drift assumes 8 hours (it is off unless `QUOTE_USE_FUNDING=1`, and the backtest priced without it).
-* Privy: the login, the embedded wallet signing without a prompt, the relayer's token check (written from the documented token format) and its lookup of the user's wallet.
-* A hosted browser connected to a funded devnet deployment. Both local browser commands generate fresh program IDs. The default program build still uses a placeholder.
+The values the hosted `bufferd` runs with, other than its secrets, are in [`deploy/vm/buffer.env.example`](deploy/vm/buffer.env.example).
 
 ## How CoinGecko API is used
 
-CoinGecko is the only source of market data. The hosted practice site uses the same-origin [market endpoint](deploy/cloudflare/market.ts). It fetches USD prices with source timestamps from `/simple/price` and 30 days of hourly data from `/coins/{id}/market_chart`. The server reduces each chart to daily points and calculates the largest of a 30-day exponentially weighted estimate, a seven-day realized estimate and 80% of the last day’s realized volatility. The browser excludes spot quotes over three minutes old and histories over three hours old. No price is substituted when the feed fails. See the [Worker instructions](deploy/cloudflare/README.md) for cache limits and verification.
+CoinGecko is the only source of market data. Two programs call it, each with a Pro API key that stays on the server.
 
-On a configured network, the Rust service and the app use the following sources.
+**`bufferd`** (`services/bufferd/src/market.rs`, through rollup-kit's `feed-kit`):
 
 | Data | Endpoint | Used for |
 | --- | --- | --- |
-| Optional live quotes | `CGSimplePrice` WebSocket with `CG_STREAM=1` | tick price checked against REST, and against the configured token feed when present |
-| Spot price, every 10 s (30 s with streaming) | `/simple/price` | the board price every buy is struck at, every exit is bounded by and every fixing samples |
-| 30 days of hourly prices, hourly | `/coins/{id}/market_chart` | the volatility every cap is priced from (the largest of a 30 day weighted, a 7 day and a 24 hour estimate, plus a margin) |
-| On-chain token price, optional | `/onchain/networks/solana/tokens/multi/{addresses}` (GeckoTerminal) | a cross-check, or the posted price when configured: more than 1% from the spot price and nothing is posted |
-| Perpetual funding, optional | `/derivatives` | the forward drift in the cap |
-| 30 days of prices for the chart | `/coins/{id}/market_chart` through the app's proxy | the sparkline, cached 60 s |
-| Daily history since 2021 | `/coins/{id}/market_chart?days=max&interval=daily` | `bufferd backtest`, which decided what is on offer and at what edge |
+| Spot price of SOL and bitcoin, one call every 30 s on the hosted service (10 s by default on a Pro key) | `/simple/price` | the board price every buy is struck at, every exit is bounded by and every fixing samples |
+| 30 days of hourly prices, one call per asset per hour | `/coins/{id}/market_chart` | the volatility every cap is priced from: the largest of a 30-day weighted estimate, the 7-day realised volatility and 0.8 times the 24-hour one. The cap must hold a margin either side of it (`crates/pricing/src/vol.rs` and `crates/pricing/src/cap.rs`) |
+| On-chain token price, optional, off on the hosted service | `/onchain/networks/solana/tokens/multi/{addresses}` (GeckoTerminal) | a cross-check. More than 1% from the spot price and nothing is posted |
+| Perpetual funding, optional, off on the hosted service | `/derivatives` | a forward drift in the cap |
+| Live ticks, optional, off on the hosted service | `CGSimplePrice` WebSocket with `CG_STREAM=1` | a tick price checked against REST |
+| Daily history since 2021 | `/coins/{id}/market_chart?days=max&interval=daily` | `bufferd backtest`, which decided which buffers are sold and at what edge |
 
-The terms forbid keeping API data beyond a 24 hour cache. The Rust service reduces responses in memory and posts values to one ephemeral rollup account (the board) that is overwritten every few seconds and cannot be committed to Solana. Solana holds only the product's own outcomes. Service calls run inside a per-minute and monthly budget that refuses to start a polling plan the key cannot carry (`docs/cost.md`). Test fixtures keep the real shape of a response with invented values. Every page links "Data by CoinGecko API" and "On-chain data provided by GeckoTerminal". Practice quotes use only the CoinGecko API.
+**The site's Worker** (`deploy/cloudflare/market.ts`):
 
-The [backtest](docs/backtest.md) compares unhedged exposure and simulated hedges. The service shows the fair cap next to the modeled cap. The hedge is paper only. Operators must supply their own API credentials to reproduce the analysis.
+| Data | Endpoint | Used for |
+| --- | --- | --- |
+| 30 days of hourly prices, kept as one point per day for 30 minutes | `/coins/{id}/market_chart` | the sparkline and "What if a recent move repeats?" on the Buy page, through `/api/chart/{SOL,BTC}` |
+| Spot price, cached 75 s | `/simple/price` | `/api/market`, a public route no page reads at present |
 
-Before a mainnet launch, settling money on CoinGecko prices needs either a written agreement or a second source (the `settle_source` byte per asset is there for that).
+What a visitor sees of it: the price on every page is the one `bufferd` posted to the rollup, with its age ("posted 5 s ago by the service; the source quote can be up to 2 minutes old"). The cap is the model's price for that volatility. When CoinGecko is unreachable or its quote is older than 2 minutes, the reporter stops posting, the program refuses buys on the stale price within 10 seconds, and the pages say so. No price is substituted.
+
+The terms forbid keeping API data beyond a 24-hour cache. `bufferd` reduces each response in memory and writes nothing to disk. What it posts goes into one ephemeral rollup account, the board, which is overwritten every few seconds and cannot be committed to Solana. Solana holds only the product's own outcomes: amounts, payouts and shares. The service's calls run inside a per-minute and monthly budget that refuses to start a polling plan the key cannot carry (`docs/cost.md`). Test fixtures keep the shape of a response with invented values.
+
+Every page links "Data by CoinGecko API" in its footer and on every card that shows a price, a cap, a chart or the pool's value. Beside it is "On-chain data provided by GeckoTerminal", because the board price can come from the on-chain endpoints when they are configured. `features/buffer/attribution.test.ts` fails when a page or such a card lacks it, and `scripts/check-attribution.mjs` checks the served HTML.
 
 ## How Solana is used
 
-* **Custody on Solana.** `Config`, the USDC vault and each user's `Receipt` never leave Solana. Only `Deposit` moves USDC in, and only `PayWithdrawal` and `CloseAccount` move it out, to the owner's own token account.
-* **Trading in the rollup.** `User`, `Ticket`, `Pool`, `SeriesTable` and `Checkpoint` are created on Solana and delegated in the same instruction. Buying, exits, the fixing, settlement and pool moves happen in the rollup with no prompt and no fee for the user.
+* **Custody on Solana.** `Config`, the USDC vault and each wallet's `Receipt` never leave Solana. Only `Deposit` moves USDC in. Only `PayWithdrawal` and `CloseAccount` move it out, to the owner's own token account.
+* **Trading in the rollup.** `User`, `Ticket`, `Pool`, `SeriesTable` and `Checkpoint` are created on Solana and delegated to the MagicBlock rollup in the same instruction. Buying, exits, the fixing, settlement and pool moves happen there. The wallet signs each one and pays no fee: the rollup accepts a fee payer with no lamports.
+* **A relayer for the Solana side.** A wallet with no SOL could not pay for `OpenAccount`, `Deposit` or `CloseAccount`. The Worker co-signs exactly those three as fee and rent payer, after checking the transaction byte for byte against what the site's client builds for the wallet that signed (`worker/relay.ts`). Limits are rows in a D1 database, reserved before the key signs (`worker/relayer.ts`).
 * **Checkpoints.** State returns to Solana as one instant: each changed user, then the series table, the pool, and the checkpoint account last. Solana pays a withdrawal only up to what a complete checkpoint vouches for, so a rollup reset can neither pay twice nor pay a gain it undid.
-* **A post-commit action.** `RequestWithdrawal` commits the ticket with `PayWithdrawal` as its action, for a user's first request of a checkpoint period: the checkpoint account pays for the commit, so later requests that period wait for the next checkpoint, which commits the ticket, and are paid then. The action is not atomic with the commit, so the payout is permissionless and idempotent and the keeper retries it.
-* **A delegated fee payer.** The checkpoint account pays every commit in the rollup. `scripts/init.mjs` tops it up once after creating it, and the keeper keeps it above a floor from mainnet with MagicBlock's delegated lamports transfer; `/status` shows its rollup balance.
-* **A Hydra crank** samples the settlement price every 10 seconds through the last 30 minutes of a series, running every 5 seconds so a run skipped as too soon is followed within 5; anyone can send the same instruction if it does not. Hydra parks a crank after 10 failed runs in a row, so the crank's `Sample` skips quietly whatever is not due.
+* **A post-commit action.** A wallet's first `RequestWithdrawal` of a checkpoint period commits its ticket with `PayWithdrawal` as the commit's action. On 14 Dec both journey payouts landed on Solana within one second of the request. The action is not atomic with the commit, so the payout is permissionless and idempotent and the keeper retries it.
+* **A delegated fee payer.** The checkpoint account pays for every commit in the rollup. The keeper tops it up from Solana, and begins no checkpoint the account could not pay to its end.
 * **An ephemeral account** holds all market data (above).
-* **Addresses nobody can block.** The rollup creates the board and each crank itself, and anyone who funds such an address on Solana first stops it (the rollup then refuses to create there). So each is made at a nonce the keeper picks at random, kept by the account that pays for it (the checkpoint account keeps the board's, the series its crank's), and everything finds them through it; a nonce someone funded is refused (`AddressTaken`) and the keeper tries another.
-* **A relayer** (a Worker route) pays the fee and rent of a new user's `OpenAccount` and `Deposit`, and nothing else.
+* **Addresses nobody can block.** The rollup creates the board itself, and anyone who funds its address on Solana first would stop that. So the board is made at a random nonce that the checkpoint account keeps, and a nonce someone funded is refused and another tried.
+* **The fixing.** The settlement price is the average of the board price sampled every 10 seconds over the last 30 minutes, and needs at least 108 samples. The service's keeper sends each `Sample` itself. The program can also schedule a Hydra crank for it, which ran on a local rollup and is not used on devnet: its run count was sized for slower slots (`services/bufferd/src/keeper.rs`). No fixing has run on devnet yet.
 
 ## Built from 1 Dec 2026
 
-The December build includes the Pinocchio program, Rust pricing and reporting, pool accounting, browser simulator, loss limits, historical scenarios and devnet checks. The submission repository contains a reviewed source snapshot.
+Everything in this repository was written inside the build window. The first commit is from 9 Dec 2026 (`git log --reverse`). It covers the Pinocchio program, the pricing crate, `bufferd`, the TypeScript client, the site and its Worker, and the scripts.
 
-It builds on two things: `rollup-kit`, written in the same window for all five Long Tail products, and Equinox v2, the author's earlier perpetuals engine on the same stack (not new), from which the custody, checkpoint and close logic were adapted.
+It builds on two things. `rollup-kit` was written in the same window for all five Long Tail products. Equinox v2 is the author's earlier perpetuals engine on the same stack and is not new: the custody, checkpoint and close logic were adapted from it.
+
+History: until 14 Dec 2026 the hosted site was a practice simulator with made-up balances, and for a day it offered a practice-only Tesla xStock asset. Both were removed on 14 Dec, when the site became the devnet product described here. The service has no Tesla listing and never had one.
+
+## Checks on local ledgers, 10 to 13 Dec 2026
+
+These ran before the devnet deployment, on LiteSVM, a local Solana validator and a local MagicBlock rollup. The counts are the counts of those dates. The program has not changed since 11 Dec.
+
+| Claim | How it was checked |
+| --- | --- |
+| The program builds for SBF (125 KB) | `cargo build-sbf`, cargo-build-sbf 4.5.0, platform-tools v1.57 |
+| Every instruction runs with its refusals, in local mode | `REQUIRE_REAL_DLP=1 cargo test -p buffer --features runtime-tests`: 135 passed, 113 of them LiteSVM tests on the built `.so` across custody, buy and settle, exit, pool and checkpoint, plus 22 unit tests |
+| Nobody can block the board or the sample crank by funding an address first | Before round 5 both addresses were known in advance, and a LiteSVM test showed a stranger's lamports there refusing `InitBoard` and `ScheduleSample` with `AddressTaken` on every try (0f67dad). Now each is made at a nonce the keeper picks, kept by its parent: a funded nonce is refused and the next one makes the account (`runtime_rollup`), and every instruction finds the board through the checkpoint's nonce (`runtime_buy_settle`; mutations of each new line caught) |
+| Only the program's upgrade authority can initialise it | `InitConfig` takes the program's ProgramData account and calls rollup-kit's `require_upgrade_authority` first (`runtime_custody`: another program's ProgramData, a non-loader account, another signer, the authority not signing and disabled upgrades are each refused, and nothing is created) |
+| A pool redemption request cannot be kept as a standing exit | Before the fix a request made 30 days earlier still redeemed (a failing test first). Now a request can be completed for a day after its delay and then lapses (`RedeemExpired`). `runtime_pool` pins the month-old refusal and both edges of the window |
+| No instruction takes an account it should refuse | `runtime_substitution.rs`: every account slot of 30 of the 32 instructions, filled in turn with every other account of the test world, is refused unless the slot is unread in local mode or the substitute holds the same role. Two mutations (no vault check in `Deposit`, no reporter check in `FillExit`) were each caught |
+| Delegation on create works against MagicBlock's real delegation program | 3 of the 16 rollup-mode tests load `DELeGG...so` from the installed `@magicblock-labs/ephemeral-validator` 2.0.3 package. With `REQUIRE_REAL_DLP=1` a missing binary fails the run instead of skipping. The other rollup-mode tests run against rollup-kit's mock Magic program and a recorder in Hydra's place |
+| The whole path on MagicBlock's own rollup software, on one machine | `scripts/local-e2e.mjs` on rollup-kit's `scripts/local-rollup.sh` (11 Dec, `@solana/kit` 8.6.0): plain 31 of 31 checks, `--crank` 38 of 38, `--crank --squat` 41 of 41. Delegation on create, the fee payer's top-up, the ephemeral board, a buy refused with `CapBelowMin`, one bought and exited, checkpoints, the withdrawal commit and its payout action, `PayWithdrawal` by hand paying nothing twice, the vault holding exactly what is owed. Costs and timings in `docs/cost.md` |
+| A series fixes, settles and pays a gain on the rollup | `--fixing` (11 Dec): a 100 USDC position through its whole 30-minute window. 108 samples, none refused. `Finalize` made the fixing the average (151 USDC). `SettlePosition` paid 100.666666 USDC. The checkpoint carried it to the local Solana validator and the user was paid 300.666666 USDC there, the vault left holding exactly what was still owed |
+| One user cannot drain the fee payer with withdrawal requests | Proved in LiteSVM before the fix (20 one-atom requests had the checkpoint account pay for 20 commits) and bounded: one paid withdrawal commit per user per checkpoint period (`runtime_rollup`, the property walk; two mutations caught). On the local rollup the first request cost the checkpoint account 6,000 lamports and six more in the period cost it 0 |
+| Hydra's crank can sample a fixing on its own | On the local rollup with Hydra's crank runner (`--fixing --crank`): scheduled a minute early, it ran once an interval, skipped quietly until the window opened, was never parked, and alone took the 108 samples. `bufferd` does not schedule it on devnet |
+| The money invariants hold over random histories | `runtime_property.rs`: eleven seeded walks of 300 steps over deposits, buys, exits, fixings, fallbacks, pool moves, fees, checkpoints, payouts and rollup resets, with a reporter and keeper that also attempt what they must not be able to do |
+| An early exit pays no more than the payoff at purchase, up to half a lock after 15 days | `position.rs` unit tests and `runtime_exit.rs`. Three one-line mutations of the ramp were each caught |
+| The exit ceiling does not cap honest exits, and the pool mark range is as tight as the program can check | `cargo test -p bufferd quoter`: Black-76 marks at 60 to 120% volatility, prices 30% either side, every age (`docs/architecture.md`) |
+| The TypeScript client matches the program byte for byte | `abi_fixtures.rs` writes one successful instruction of each of the 32 kinds, account bytes, layouts, constants and payoffs from a LiteSVM run. `pnpm test` rebuilds and decodes them, and the Rust test fails when the fixture is stale |
+| The keeper pays no fee for a payout that cannot land | A keeper pass against a JSON-RPC stand-in showed it first: an owner with no USDC token account got a `PayWithdrawal` sent on every pass. On the local rollup before the fix: 32 failed transactions in 326 s, 160,000 lamports. Now the keeper reads each owner's token account and sends nothing while withdrawals are paused or to one that is closed or frozen |
+| `scripts/deploy.mjs` builds and tests what it deploys | Run as printed with a throwaway id: step 1 builds into `target/release-<id>` and step 2 tests that binary built with the same id |
+| `bufferd` decodes every CoinGecko response it uses | `cargo test -p bufferd live -- --ignored` with a paid key: 4 REST tests and one live stream check, all passed |
+| The backtest on six years of data | `bufferd backtest` with the key, daily closes from 2021 for SOL and bitcoin. See [method and commands](docs/backtest.md) |
+| The pricing maths | `cargo test -p pricing`: 22 tests and golden vectors the client's `mark.ts` reproduces |
+| No secret reaches the browser | `bash scripts/check-bundle.sh` after a build, run with and without the CoinGecko key in the environment. Neither run found a secret's name or a key-shaped string in the client files, nor the key's value anywhere in the shipped build |
+| `bufferd` runs against a local rollup | `scripts/local-keeper.mjs` (11 Dec), 16 of 16: the keeper topped the fee payer up and created the board, the reporter posted prices, the keeper listed a 30-day SOL series and the quoter quoted it, checkpoints ran, and withdrawals that waited for a checkpoint were paid after it |
 
 ## Layout
 
@@ -182,25 +274,19 @@ programs/buffer/     src/{lib,state,error,admin,custody,checkpoint,board,series,
                             abi_fixtures}.rs
 crates/pricing/      Black-76, volatility, the cap solver, marks; fixtures/golden.json
 services/bufferd/    src/{main,service,risk,market,quoter,keeper,hedger,chain,backtest,live}.rs
-deploy/vm/           the systemd unit, env names, Caddy block and install script for the hosted bufferd
 clients/buffer/      src/{constants,pda,accounts,instructions,errors,mark}.ts  fixtures/buffer.json  test/
-features/buffer/     config, chain, signer, use-buffer, model (+ tests, the attribution check)
-components/          app-providers (Privy), ui (the attribution)
-app/                 /, /buy/[asset], /positions, /earn, /how, /status, api/{relay,chart/[asset],market,faucet}
-worker/              relay and Privy token checks (+ test), env
-scripts/             init, devnet-e2e, local-e2e, devnet-setup, deploy (prints commands), check-attribution, check-bundle, secret-scan
+app/                 /, /buy/[asset], /positions, /earn, /how, /status, api/{relay,faucet,config,service,chart/[asset],market}
+components/          wallet-provider and wallet-dialog (Wallet Standard), service-provider, ui (the attribution), payoff
+features/buffer/     config, chain, use-buffer, model (+ tests, the attribution check)
+lib/                 standard-wallets
+worker/              index (routes), relayer, relay (its rules), faucet, reads, env, migrations/ (+ tests)
+deploy/cloudflare/   wrangler.json, devnet.env, prepare.py, verify.mjs, market.ts, README.md
+deploy/vm/           the systemd unit, env names, Caddy block and install script for the hosted bufferd
+scripts/             journey, init, devnet-setup, devnet-e2e, devnet-live, local-e2e, local-keeper, deploy (prints commands),
+                     signed/ (the browser check), check-attribution, check-bundle, check-quotes, secret-scan
 docs/                architecture, backtest, cost, runbook, screenshots/
 ```
 
-## Risks
-
-* This is a structured product sold to retail, which is regulated in most places. It is a devnet preview and not an offer.
-* The program is unaudited.
-* The reporter is trusted inside on-chain bounds. An exit may be filled above the payoff at the current price by a time-value allowance that is nothing at purchase and half the position's lock after 15 days, and the pool's share price may be marked anywhere between the least and the most the pool can owe. A reporter key in the wrong hands also posts the prices: inside the move cap (0.5% plus 0.1% a second) it can raise a price by a position's cap in under a minute and fill a colluding buyer's exit at the whole lock, or hold the raised price through a fixing so every position settles at its cap. So it can cost the pool up to everything locked, at most 80% of its capital with the default limit; working with a provider, it can misprice deposits and redemptions inside the mark range. The program cannot check either more tightly without a second price source or a volatility it would have to trust the same reporter for; the answer is operational (a key in a TEE or a threshold signer, monitoring the posted mark against an independent one, the guardian's pause).
-* REST prices can be a minute behind the market: someone who sees the market move first can buy at a stale strike. The optional WebSocket reduces latency but shares a provider with REST. An independent settlement source is still required before a real launch.
-* The pool only works hedged, and the hedge here is a paper venue behind a trait. Even hedged, the backtested result at the default edge is +0.96% of notional a position on SOL 10% and +0.52% on bitcoin 5% before funding on the hedge (+0.60% and +0.09% under a 10% funding stress), against single positions that lost 8% to 16% on gap days.
-* A rollup reset between the commits of one checkpoint is not handled (see the architecture document).
-
 ### Private CI
 
-GitHub Actions checks out [rollup-kit](https://github.com/Ansh-699/rollup-kit) as a sibling directory at `653b91a022e0a3da1eba3ff4c58be076f8f50b1f`. The repository secret `ROLLUP_KIT_SSH_KEY` holds a dedicated read-only key. To reproduce locally, clone the kit beside this project, check out the pinned revision and run `pnpm install --frozen-lockfile` in the kit first.
+GitHub Actions checks out [rollup-kit](https://github.com/Ansh-699/rollup-kit) as a sibling directory at the commit `ref:` names in `.github/workflows/ci.yml`. The repository secret `ROLLUP_KIT_SSH_KEY` holds a dedicated read-only key. To reproduce locally, clone the kit beside this project, check out that commit and run `pnpm install --frozen-lockfile` in the kit first.

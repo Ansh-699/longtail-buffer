@@ -3,15 +3,19 @@
 A position is a cash-settled agreement in USDC on the price of one asset over one term. Losses inside the buffer (5, 10 or 20%) are absorbed; gains are paid up to a cap fixed when the position opens. The user pays no premium and no fee. The other side is a pool that moves the position's largest possible gain out of its free cash the moment the position opens, so it can always pay.
 
 ```
-Browser (Privy embedded wallet)
-   |-- Solana ----> Config, vault, Receipt                      never delegated
-   |                OpenAccount and Deposit go through the relayer (it pays fee and rent)
-   '-- rollup ----> User, Ticket, Pool, SeriesTable, Checkpoint  delegated, committed at checkpoints
-                    Board: prices, volatility, caps, fixing      ephemeral, can never be committed
-bufferd (Rust): market -> reporter | quoter | keeper | hedger (paper venue) | /status
-Hydra crank: a run every 5 s, a sample every 10 s, in each fixing window
+Browser (a Wallet Standard wallet: Phantom, Solflare, Backpack)
+   |-- reads ------> Solana and the rollup, directly, by RPC
+   |-- Worker -----> /api/relay: co-signs OpenAccount + Deposit, Deposit, CloseAccount as fee and rent payer
+   |                 /api/faucet: 1,000 test USDC from the faucet's own reserve
+   |                 /api/service, /api/chart, /api/config: read-only
+   |                 Solana:  Config, vault, Receipt                      never delegated
+   '-- rollup -----> User, Ticket, Pool, SeriesTable, Checkpoint  delegated, committed at checkpoints
+                     Board: prices, volatility, caps, fixing      ephemeral, can never be committed
+bufferd (Rust, on a VM): market -> reporter | quoter | keeper | sampler | /status
 Magic Action: commit of a Ticket -> PayWithdrawal on Solana
 ```
+
+This is the deployment on Solana devnet and MagicBlock `devnet-as` since 14 Dec 2026. The wallet signs every rollup transaction itself and pays no fee there. The hedger exists in `bufferd` and is off on devnet.
 
 ## Accounts
 
@@ -55,7 +59,7 @@ What it costs: 8 bytes of instruction data in each creating call; one more accou
 | 10 | Buy | rollup | owner | below |
 | 11, 12 | RequestExit, CancelExit | rollup | owner | sets or clears the position's minimum |
 | 13 | FillExit | rollup | reporter | between the owner's minimum and the program's ceiling, at a fresh price |
-| 14 | Sample | rollup | anyone, the crank | adds the board price to the fixing: from the window, 10 s apart, price at most 10 s old; after expiry only while short, and never once a series never fixed is 24 h past expiry. The crank's form (`SAMPLE_QUIET` after the slot) ends without a change where the plain form refuses for timing, because Hydra parks a crank after 10 failed runs in a row |
+| 14 | Sample | rollup | anyone: the keeper on devnet, or the crank | adds the board price to the fixing: from the window, 10 s apart, price at most 10 s old; after expiry only while short, and never once a series never fixed is 24 h past expiry. The crank's form (`SAMPLE_QUIET` after the slot) ends without a change where the plain form refuses for timing, because Hydra parks a crank after 10 failed runs in a row |
 | 15 | Finalize | rollup | anyone | at expiry with 108 samples: the average. Still short 24 h later: the series falls back |
 | 16 | SettlePosition | rollup | anyone | pays the payoff at the fixing, or the notional if the series fell back |
 | 17 | PostPoolMark | rollup | reporter | between the least and the most the pool can owe |
@@ -63,9 +67,9 @@ What it costs: 8 bytes of instruction data in each creating call; one more accou
 | 21, 22, 23 | BeginCheckpoint, CheckpointUser, FinishCheckpoint | rollup | keeper, anyone, keeper | below |
 | 24 | RequestWithdrawal | rollup | owner | debits cash, raises the ticket; a user's first request of a checkpoint period commits it with op 25 as its action, later ones that period flag the account so the next checkpoint commits it |
 | 25 | PayWithdrawal | Solana | anyone | pays `min(ticket, checkpoint cap) - paid` to the owner's own token account; idempotent |
-| 26 | ScheduleSample | rollup | keeper | a Hydra crank at a nonce the series keeps, one a listing: `Sample(slot, SAMPLE_QUIET)` every 100 slots (5 s of 50 ms slots, half the sample spacing, so a run skipped as too soon is followed within 5 s), 744 runs, enough to reach expiry from a minute before the window on slots twice as fast as 50 ms; the first run 100 slots after it is made (from slot 0 Hydra would run it once a slot to catch up and spend every run before the window). Its authority is the checkpoint account; nothing cancels it |
+| 26 | ScheduleSample | rollup | keeper | a Hydra crank at a nonce the series keeps, one a listing: `Sample(slot, SAMPLE_QUIET)` every 100 slots (5 s of 50 ms slots, half the sample spacing, so a run skipped as too soon is followed within 5 s), 744 runs, enough to reach expiry from a minute before the window on slots twice as fast as 50 ms; the first run 100 slots after it is made (from slot 0 Hydra would run it once a slot to catch up and spend every run before the window). Its authority is the checkpoint account; nothing cancels it. `bufferd` does not send this instruction: see "The fixing on devnet" below |
 | 27, 28 | CollectFees, Donate | rollup | admin, owner | fees to the treasury's account; cash to the pool for no shares |
-| 29, 30 | ReleaseAccount, CloseAccount | rollup, Solana | owner | commit and undelegate an empty account; close it and return the rent |
+| 29, 30 | ReleaseAccount, CloseAccount | rollup, Solana | owner | commit and undelegate an empty account that no checkpoint still has to write; close it and return the rent of its three accounts to whoever paid it at `OpenAccount` |
 
 ## The money
 
@@ -108,6 +112,36 @@ User and pool state reach Solana only as one instant. `BeginCheckpoint` stops ev
 
 Not covered: a reset that lands between the `CheckpointUser` commits and the `FinishCheckpoint` commits of one checkpoint restores users ahead of the pool. Solana refuses to pay those records (`CheckpointAhead`), but the rollup would restart from mixed state. Equinox v2 has the same window; closing it needs the rollup to restore from the last complete checkpoint only.
 
+### When the keeper runs one
+
+The rule is in `services/bufferd/src/keeper.rs` (`schedule`, `checkpoint`, `payer_short`). It reads only the checkpoint account's `finished_at`, so a restart of the service changes nothing.
+
+* A routine checkpoint runs `CHECKPOINT_EVERY_S` after the last one finished, if any account changed. The hosted service uses 6 hours. The default is 1 hour.
+* When someone waits for a payout the last checkpoint does not cover, one is brought forward, no sooner than `CHECKPOINT_SOONEST_S` after the last. The hosted service uses 2 hours. The default is 5 minutes. Users decide when a payout waits, so this spacing bounds what they can make the fee account spend.
+* None is begun unless the checkpoint account holds `(changed accounts + 3) * 1,000,000` lamports plus `PAYER_MIN_LAMPORTS` in the rollup. `BeginCheckpoint` stops every buy, exit and withdrawal until `FinishCheckpoint`, and the finish commits. A checkpoint begun by a payer that cannot pay would stay open and freeze the product. Not begun, `/status` reports `feePayer.paused` with the shortfall, and the pages block new actions and say why.
+* One that is already open is brought to its end whatever the payer holds.
+
+`/status` gives `checkpoint.nextRoutineAt` and `checkpoint.nextEarliestAt`. The Positions page shows them beside a withdrawal and beside "Close account", which needs a checkpoint after the account last traded.
+
+### The fixing on devnet
+
+The program can have Hydra sample a fixing (`ScheduleSample`, op 26), and that ran alone through a whole window on a local rollup. `bufferd` does not use it. The crank's 744 runs every 100 slots were sized for slots of 25 to 50 ms and would be spent in about 12 minutes on a rollup with 10 ms slots (`services/bufferd/src/keeper.rs`). The service's sampler loop sends `Sample` itself for every series inside its window, one each `SAMPLE_SPACING` (10 s), and checks 2 seconds later that it landed. On 14 Dec 2026 the four listed series had no crank: their `crank_nonce` is zero.
+
+No fixing has run on devnet. The first window opens on 11 Jan 2027 at 15:30 UTC.
+
+## The site and its Worker
+
+The pages hold no state of their own. Every balance, position and series is read by the browser from Solana and from the rollup (`features/buffer/chain.ts`), once a second for the rollup and every four seconds for Solana, and not at all while the tab is hidden (`features/buffer/use-buffer.ts`). The only thing kept in the browser is the name of the wallet last picked (`lib/standard-wallets.ts`).
+
+The Worker (`worker/`) adds what a browser cannot do alone. Its routes, limits and costs are in `deploy/cloudflare/README.md`.
+
+* **The relayer** (`worker/relayer.ts`, rules in `worker/relay.ts`). A wallet holding no SOL signs a Solana transaction whose fee payer is the relayer. The relayer co-signs it only if it is exactly an `OpenAccount` with a first `Deposit` of at least 20 USDC, a `Deposit`, or a `CloseAccount`, as the client builds them for the wallet that signed. A wallet is known by its signature. There is no login.
+* **Limits in D1** (`worker/migrations/0001_init.sql`). One conditional `INSERT` reserves a row before the key signs, so simultaneous requests cannot spend the same allowance. A row is keyed by the SHA-256 of the transaction's message. A send the node refuses at preflight deletes its row. A row that was sent is never deleted and its transaction is never signed again.
+* **The faucet** (`worker/faucet.ts`). One transaction, paid and signed by the faucet alone: it creates the wallet's token account if there is none and transfers 1,000 test USDC from its own reserve. It is not the mint's authority.
+* **Read-only routes** (`worker/reads.ts`, `deploy/cloudflare/market.ts`). `/api/service` passes on part of bufferd's `/status`. `/api/chart/{SOL,BTC}` serves one point a day of CoinGecko history from a 30-minute cache. `/api/config` names the program, the mint and the addresses.
+
+Closing is two steps for the wallet (`closeAccount` in `features/buffer/use-buffer.ts`): `ReleaseAccount` in the rollup, then a relayed `CloseAccount` on Solana once the account is back. The relayer pays for the second only when the rent returns to it.
+
 ## The board and the data rule
 
 Everything derived from CoinGecko data (prices, volatility, drift, caps, fixing samples, settlement prices, the pool mark) lives in the board. In the rollup the board is an ephemeral account, which cannot be committed, so none of it reaches Solana. What Solana holds is the product's own outcomes: amounts users agreed to, payouts, shares.
@@ -128,14 +162,17 @@ Why those two bounds and not tighter (measured in `services/bufferd/src/quoter.r
 | `risk` | which buffers are sold and how much may be open per asset, from the M0 backtest numbers | the table itself |
 | `market` | the price reading (cross-checked when an on-chain source is configured), the board's volatility, funding drift | synthetic closes, a hand-written `/derivatives` sample |
 | `quoter` | caps for the tiers on offer, exit fills inside the program's own ceiling, the pool mark | the pricing crate |
-| `keeper` | listing, the fixing, settlement, checkpoints, payout retries (only ones that can land: none while withdrawals are paused or to a token account that is closed or frozen, which would fail and cost a fee every pass) | constructed account states, and a keeper pass against a JSON-RPC stand-in |
-| `hedger` | the perp position that offsets the book, the rebalance band, the paper venue, what the pool is owed | constructed books and price paths |
+| `keeper` | listing, the fixing's samples, settlement, when a checkpoint runs and whether the fee account can pay for it, the top-up, payout retries (only ones that can land: none while withdrawals are paused or to a token account that is closed or frozen, which would fail and cost a fee) and the wait between retries | constructed account states, and a keeper pass against a JSON-RPC stand-in |
+| `hedger` | the perp position that offsets the book, the rebalance band, the paper venue, what the pool is owed. Runs only with `HEDGER=paper`; off on devnet | constructed books and price paths |
 | `chain` | addresses, account reads, instruction encoders | the client fixtures, byte for byte |
-| `service` | the loops around all of it | `scripts/local-keeper.mjs` on a local rollup: the top-up, the board, prices, a listing and its quote, checkpoints, payouts (11 Dec 2026); never on devnet |
+| `service` | the loops around all of it, the key files, `/status` | `scripts/local-keeper.mjs` on a local rollup (11 Dec 2026). On devnet since 14 Dec 2026: it posted prices and quotes, listed series 3 and 4, filled an exit and finished a checkpoint. Not yet seen there: a fixing, a settlement, a top-up, a payout retry |
+
+The service loads its two keys from files only their owner can read (`REPORTER_KEYPAIR_FILE`, `KEEPER_KEYPAIR_FILE`, through feed-kit's `Keypair::for_role`). What it sends to Solana is checked by the RPC first, because a failed transaction there still pays its fee. What it sends to the rollup is not: fees there are zero.
 
 What M0 changed (see `06-m0-findings.md` in the design folder and `services/bufferd/src/risk.rs`):
 
 * An unhedged pool lost on every case, so the hedger is a real module, not a log line. It computes the target from the Black-76 deltas of every open position, trades a venue behind a trait when the gap is worth more than 25 dollars and 5% of the target, and keeps a ledger of what the pool is owed, which a live venue would pay through `Donate`. Only the paper venue exists; with it nothing is donated, because paper profit is not money.
+* On devnet the hedger is off (`HEDGER=off`) and the pool is unhedged. The M0 table in `services/bufferd/src/risk.rs` puts an unhedged pool's mean result at a loss of 3.01% of notional per SOL position at a 10% buffer and 0.66% per bitcoin position at a 5% buffer. The Earn page says so. The pool holds test tokens only.
 * Only buffers on which the hedged pool made money are quoted: SOL at 10% and bitcoin at 5%. Every other tier is posted with a cap of zero, which `Buy` refuses.
 * Open notional per asset is limited so that a repeat of the worst backtested day costs about a tenth of the pool: 31% of the pool's value on SOL (worst position -32%), 111% on bitcoin (-9%). A new series takes at most two thirtieths of that.
 * A series is listed only if the quoter has a cap of at least 2% for it and the pool has room for it. Only 30 day terms were backtested, so only those are listed.
@@ -146,7 +183,8 @@ What M0 changed (see `06-m0-findings.md` in the design folder and `services/buff
 * The board is at `["board", nonce]`, not `["board"]`, and the crank's seed ends with a nonce (above).
 * The pool's liability mark lives on the board, not in the pool: it is derived from market data and must not be committed.
 * `SetAsset` is its own opcode (31).
-* The fixing needs no legacy `ScheduleTask`: the crank is Hydra, through the official crate.
+* The fixing needs no legacy `ScheduleTask`: the program's crank is Hydra, through the official crate. On devnet the service samples itself and schedules no crank (above).
+* Sign-in is a Wallet Standard browser wallet, and the relayer knows a wallet by its signature. The design's email login with an embedded wallet (Privy) is in the code and off on the hosted site.
 * The service's endpoints are `/status` and `/healthz` (feed-kit's router), not `/v1/status`.
 * The Pro REST default polls every 10 s and reposts after 4 s. With CG_STREAM=1 the reporter uses a live CoinGecko tick, polls REST every 30 s for comparison and defaults to a 1 s repost interval. A missing or stale tick, a missing configured price, or a deviation over 1% stops posting. The oldest input bounds freshness. Both paths use the same provider. Minute bars and tokenized stocks remain outside this release.
 * The hedger is not a shadow log (M0), and tiers and sizes are set from M0 as described above.

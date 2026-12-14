@@ -1,7 +1,7 @@
 //! `bufferd run`: the loops. Each one reads, asks a pure module what to do
 //! and sends it; the decisions live in `market`, `quoter`, `keeper`,
-//! `hedger` and `risk` and are tested there. Nothing in this file has run
-//! against a cluster: there were no keys when it was written.
+//! `hedger` and `risk` and are tested there. Since 14 Dec 2026 these loops
+//! run against Solana devnet and its MagicBlock rollup (`deploy/vm`).
 //!
 //! | Loop | Every | Reads | Sends |
 //! | --- | --- | --- | --- |

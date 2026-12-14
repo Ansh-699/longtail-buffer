@@ -81,7 +81,7 @@ Wallets are free to make, so the per-wallet limits only keep one visitor from ta
 **The relayer**, per UTC day at the default limits, at most:
 
 - 2,000,000 lamports of fees, spent for good: 200 transactions of two signatures. No transaction it accepts can carry a priority fee.
-- 45,122,000 lamports of rent held in 5 new accounts. `CloseAccount` returns the 2,760,400 of the three accounts to the relayer, and nobody else can receive them. The 6,264,000 of the delegation records are released by the delegation program when the account is undelegated; that they return to the relayer has not been observed yet. A wallet that never closes its account keeps all of it held.
+- 45,122,000 lamports of rent held in 5 new accounts. `CloseAccount` returns the 2,760,400 of the three accounts to the relayer, and nobody else can receive them. Of the 6,264,000 of the delegation records, 125,040 came back to the relayer when an account left the rollup and 6,138,960 stayed with the delegation program (one open and close observed on 14 Dec 2026; `docs/cost.md` links the transaction). So a closed account costs the relayer about 6,158,960 lamports for good, and a wallet that never closes its account keeps all 9,024,400 held.
 
 That is 47,122,000 lamports, about 0.047 SOL, a day. A visitor gains no SOL from the relayer, but can cost it this much.
 
