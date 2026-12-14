@@ -84,7 +84,7 @@ The exit paid 19.58 for a position bought three seconds earlier for 20. That is 
 
 A rollup link opens Solana Explorer pointed at the rollup's RPC, the way the site and the script link it. Explorer first asks "Connect to an unknown RPC server?" and names `devnet-as.magicblock.app`. That is MagicBlock's public devnet rollup endpoint. Press Connect and the transaction loads. The devnet links need no such step. [`docs/cost.md`](docs/cost.md) has what each transaction cost.
 
-The same day at 18:03 UTC, after the Worker was redeployed from this README's commit, `node deploy/cloudflare/verify.mjs https://buffer.ansht.in` passed its 87 read-only checks of the pages, the routes, the service and the relayer.
+The same day at 20:44 UTC, after the Worker was last redeployed (commit `cc86906`), `node deploy/cloudflare/verify.mjs https://buffer.ansht.in` passed its 87 read-only checks of the pages, the routes, the service and the relayer. In the first minutes after a deployment a page or a script can answer 500 once; the same run two minutes earlier failed one check that way.
 
 ### Earlier on devnet, 13 Dec 2026
 
