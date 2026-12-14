@@ -131,7 +131,7 @@ export interface ChainEvent {
 // A landed transaction never changes, so each is read once.
 const described = new Map<string, string>();
 
-/** The last 15 rollup transactions naming `owner`'s account, newest first. */
+/** This program's transactions among the last 15 the rollup lists for `owner`'s account, newest first. */
 export async function fetchActivity(owner: string): Promise<ChainEvent[]> {
   const p = await program();
   const { user } = await p.user(address(owner));
@@ -145,10 +145,13 @@ export async function fetchActivity(owner: string): Promise<ChainEvent[]> {
       if (found) {
         const { accountKeys, instructions } = found.transaction.message;
         const opcodes = instructions.filter((ix) => accountKeys[ix.programIdIndex] === p.program).map((ix) => getBase58Encoder().encode(ix.data)[0]);
-        label = opcodeLabel(opcodes.filter((code) => code !== undefined));
+        // The rollup's validator names an account in a bookkeeping transaction of its own the first time anything
+        // reads it, and again at checkpoints. Those carry no instruction of this program: they are not listed.
+        label = opcodes.length ? opcodeLabel(opcodes.filter((code) => code !== undefined)) : "";
         described.set(item.signature, label);
       }
     }
+    if (label === "") continue;
     out.push({ signature: item.signature, time: item.blockTime === null ? null : Number(item.blockTime), failed: item.err !== null, label: label ?? "Transaction" });
   }
   return out;

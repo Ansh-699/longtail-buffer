@@ -243,7 +243,7 @@ export default function Positions() {
               ))}
             </ul>
           )}
-          <p className="muted">The last 15 transactions that touched your account in the rollup. Deposits and payouts to your wallet happen on Solana and are not listed here.</p>
+          <p className="muted">What you did with your account in the rollup, from the last 15 transactions the rollup lists for it. Deposits and payouts to your wallet happen on Solana and are not listed here.</p>
           <p className="muted">A View link opens Solana Explorer on the rollup. Explorer first asks whether to connect to devnet-as.magicblock.app, which is MagicBlock’s public devnet rollup endpoint. Press Connect to see the transaction.</p>
         </Card>
       )}
