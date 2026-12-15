@@ -99,7 +99,7 @@ A funded rehearsal ran `scripts/devnet-live.mjs` against the same program with `
 * **A paid commit.** The checkpoint `bufferd` ran on devnet on 14 Dec at 09:29 UTC cost the fee account nothing. MagicBlock's plan charges 0.001 SOL a commit after 25 free ones per account. No commit of this deployment has been charged that yet, so the price is unconfirmed.
 * **A rollup restart or reset on devnet.**
 * **Email login.** The code path for Privy exists and is off on the hosted site. It has run only against stand-ins.
-* **The setup below from a clean clone at this commit.** The commands are the ones CI runs. They were not re-run for this document.
+* **The setup below from a clean clone at this commit.** Its build and test commands are the ones CI runs, plus the journey's tests, which CI does not run. The setup was not re-run for this document.
 
 ## Known limits
 
@@ -139,10 +139,11 @@ node scripts/journey.mjs --fresh --send                     # run 1 above, with 
 
 The last command spends one of the day's 30 new accounts and one of its 40 faucet grants, which visitors share. It exits 3 and spends nothing when the day's allowance is used up.
 
-**Build and test, as CI does** (`.github/workflows/ci.yml`).
+**Build and test, as CI does** (`.github/workflows/ci.yml`). CI does not run the journey's tests.
 
 ```sh
 bash scripts/secret-scan.sh
+cargo fmt --all --check
 cargo test -p pricing -p bufferd
 
 # the program, then every instruction in LiteSVM against the built .so
@@ -152,12 +153,13 @@ REQUIRE_REAL_DLP=1 cargo test -p buffer --features runtime-tests
 
 pnpm typecheck
 pnpm test                                              # client, app model, relayer and faucet tests
-node --test scripts/journey.test.mjs                   # the journey's own rules: 12 tests, no network
+node --test scripts/journey.test.mjs                   # not run by CI: the journey's own rules, 12 tests, no network
 
 # the site, built with the public devnet values
 set -a; . deploy/cloudflare/devnet.env; set +a
 pnpm exec next build --webpack && bash scripts/check-bundle.sh
 pnpm start -p 3917 &
+for i in $(seq 30); do curl -fs http://127.0.0.1:3917/ >/dev/null && break; sleep 1; done   # wait up to 30 s for it to answer
 node scripts/check-attribution.mjs http://127.0.0.1:3917   # sends POSTs: run it against your own build only
 
 pnpm test:quotes               # Chrome against fixture RPC: quotes, stale data, the service banners
@@ -187,7 +189,7 @@ cargo run -p bufferd -- backtest --asset solana --days max --from 2021-01-01 --b
 
 ### Configuration: `.env.example`
 
-[`.env.example`](.env.example) lists every name, with no values. `.env`, `.env.*` and `.dev.vars` are gitignored, and `scripts/secret-scan.sh` fails on any of them in the tree.
+[`.env.example`](.env.example) lists every name, with no values except two switches set to 0 (`CG_STREAM`, `NEXT_PUBLIC_ENABLE_FAUCET`). `.env`, `.env.*` and `.dev.vars` are gitignored, and `scripts/secret-scan.sh` fails on any of them in the tree.
 
 | Group | Names | Who reads them |
 | --- | --- | --- |
@@ -274,7 +276,7 @@ These ran before the devnet deployment, on LiteSVM, a local Solana validator and
 
 | Claim | How it was checked |
 | --- | --- |
-| The program builds for SBF (125 KB) | `cargo build-sbf`, cargo-build-sbf 4.5.0, platform-tools v1.57 |
+| The program builds for SBF (135,528 bytes) | `cargo build-sbf`, cargo-build-sbf 4.5.0, platform-tools v1.57 |
 | Every instruction runs with its refusals, in local mode | `REQUIRE_REAL_DLP=1 cargo test -p buffer --features runtime-tests`: 135 passed, 113 of them LiteSVM tests on the built `.so` across custody, buy and settle, exit, pool and checkpoint, plus 22 unit tests |
 | Nobody can block the board or the sample crank by funding an address first | Before round 5 both addresses were known in advance, and a LiteSVM test showed a stranger's lamports there refusing `InitBoard` and `ScheduleSample` with `AddressTaken` on every try. Now each is made at a nonce the keeper picks, kept by its parent: a funded nonce is refused and the next one makes the account (`runtime_rollup`), and every instruction finds the board through the checkpoint's nonce (`runtime_buy_settle`; mutations of each new line caught) |
 | Only the program's upgrade authority can initialise it | `InitConfig` takes the program's ProgramData account and calls rollup-kit's `require_upgrade_authority` first (`runtime_custody`: another program's ProgramData, a non-loader account, another signer, the authority not signing and disabled upgrades are each refused, and nothing is created) |
@@ -301,7 +303,7 @@ These ran before the devnet deployment, on LiteSVM, a local Solana validator and
 
 ```
 programs/buffer/     src/{lib,state,error,admin,custody,checkpoint,board,series,position,pool,payoff}.rs
-                     tests/{common,runtime_custody,runtime_buy_settle,runtime_exit,runtime_pool,
+                     tests/{common/mod,runtime_custody,runtime_buy_settle,runtime_exit,runtime_pool,
                             runtime_checkpoint,runtime_property,runtime_rollup,runtime_substitution,
                             abi_fixtures}.rs
 crates/pricing/      Black-76, volatility, the cap solver, marks; fixtures/golden.json
