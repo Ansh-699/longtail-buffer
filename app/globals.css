@@ -327,3 +327,54 @@ h1.asset svg { width:.96em; height:.96em }
 .comparison strong .unit { font-size:.5em; font-weight:650; letter-spacing:0 }
 .who { flex-wrap:wrap; justify-content:flex-end }
 .who .cash { font-size:.86rem; white-space:nowrap }
+
+/* The docs page, built from docs/README.md by scripts/docs-page.py. */
+.docs { width:100%; display:grid; grid-template-columns:13.5rem minmax(0,1fr); gap:1.6rem; align-items:start }
+.docs .toc { grid-column:1; grid-row:1; position:sticky; top:1.2rem; max-height:calc(100vh - 2.4rem); overflow:auto; padding:.2rem 0 1rem }
+.docs .doc { grid-column:2; grid-row:1 }
+.toc h2 { margin:0 0 .7rem .65rem; color:var(--accent); font-size:.72rem; letter-spacing:.115em; text-transform:uppercase; font-weight:780 }
+:is(.toc,.tocMobile) ol { list-style:none; margin:0; padding:0; display:grid; gap:.1rem }
+:is(.toc,.tocMobile) ol ol { padding-left:.75rem; margin:.1rem 0 .35rem; border-left:1px solid var(--line) }
+:is(.toc,.tocMobile) a { display:block; padding:.3rem .65rem; border-radius:.6rem; color:var(--muted); text-decoration:none; font-size:.85rem; font-weight:620; line-height:1.35 }
+:is(.toc,.tocMobile) ol ol a { font-size:.8rem; font-weight:560 }
+:is(.toc,.tocMobile) a:hover { color:var(--accent); background:var(--soft) }
+.tocMobile { display:none; width:100%; padding:.85rem 1rem; border:1px solid var(--line); border-radius:1.16rem; background:var(--card); box-shadow:var(--shadow) }
+.tocMobile summary { cursor:pointer; font-weight:700; color:var(--ink) }
+.tocMobile[open] summary { margin-bottom:.6rem }
+.doc { gap:1rem; overflow-wrap:break-word }
+.doc h2 { font-size:1.6rem; margin-top:1.2rem; padding-top:1.6rem; border-top:1px solid var(--line); scroll-margin-top:1rem }
+.doc > h2:first-of-type { margin-top:.4rem }
+.doc h3 { margin:.7rem 0 0; font-size:1.12rem; letter-spacing:-.03em; line-height:1.25; scroll-margin-top:1rem }
+.doc p,.doc li { color:var(--muted); font-size:.95rem; line-height:1.72 }
+.doc :is(ul,ol) { margin:0; padding-left:1.25rem; display:grid; gap:.45rem }
+.doc strong { color:var(--ink) }
+.doc code { font:500 .84em/1.5 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; color:var(--ink); background:var(--soft); padding:.08em .34em; border-radius:.35em; overflow-wrap:anywhere }
+.doc pre { margin:0; padding:1rem 1.15rem; border-radius:1rem; background:var(--ink); color:#dcf8ee; overflow:auto }
+.doc pre code { background:none; padding:0; color:inherit; font-size:.8rem; white-space:pre; overflow-wrap:normal }
+.doc .scroll { border:1px solid var(--line); border-radius:1rem }
+.doc .scroll table { white-space:normal; overflow-wrap:normal; font-size:.86rem }
+.doc th,.doc td { padding:.65rem .7rem; vertical-align:top; line-height:1.5 }
+.doc thead th { background:var(--bg) }
+.doc tr:last-child td { border-bottom:0 }
+.doc td code { overflow-wrap:anywhere }
+.diagram { margin:0; padding:.8rem; border:1px solid var(--line); border-radius:1rem; background:#fff; overflow-x:auto }
+.diagram svg { display:block; margin:auto; width:min(100%,var(--w)); height:auto }
+/* Labels were measured in a wider font (scripts/docs-page.py): draw them in the
+   site's font, centred in the measured box, and never clip them. */
+.diagram svg { font-weight:400 }
+.diagram svg,.diagram svg * { font-family:inherit!important }
+.diagram foreignObject { overflow:visible }
+.diagram foreignObject > div { display:block!important; width:100%; text-align:center }
+@media(max-width:1024px) {
+  .docs { grid-template-columns:minmax(0,1fr); gap:1rem }
+  .docs .toc { display:none }
+  .docs .doc { grid-column:1; grid-row:auto }
+  .tocMobile { display:block }
+}
+@media(max-width:620px) {
+  .doc h2 { font-size:1.3rem; padding-top:1.2rem }
+  .doc p,.doc li { font-size:.9rem }
+  .doc .scroll table:has(th:nth-child(3)) { min-width:34rem }
+  .diagram { padding:.5rem }
+  .diagram svg { width:min(var(--w),44rem); max-width:none }
+}

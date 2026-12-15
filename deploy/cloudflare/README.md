@@ -1,6 +1,6 @@
 # Buffer on Cloudflare
 
-[buffer.ansht.in](https://buffer.ansht.in) is one Worker, `longtail-buffer`. It serves seven prebuilt Next.js pages with their navigation payloads, and the server routes those pages call. Everything runs on Solana devnet with test tokens that have no value. Balances, positions and the pool are read from Solana and the MagicBlock rollup by the browser; the Worker holds no account data.
+[buffer.ansht.in](https://buffer.ansht.in) is one Worker, `longtail-buffer`. It serves eight prebuilt Next.js pages with their navigation payloads, and the server routes those pages call. Everything runs on Solana devnet with test tokens that have no value. Balances, positions and the pool are read from Solana and the MagicBlock rollup by the browser; the Worker holds no account data.
 
 The Worker's code is in [`worker/`](../../worker): `index.ts` routes, `relayer.ts` and `relay.ts` are the relayer, `faucet.ts` the faucet, `reads.ts` the read-only routes. `next dev` and `next start` serve the same handlers through `app/api`.
 
@@ -8,7 +8,7 @@ The Worker's code is in [`worker/`](../../worker): `index.ts` routes, `relayer.t
 
 | Route | What it answers |
 | --- | --- |
-| `GET /`, `/buy/SOL`, `/buy/BTC`, `/how`, `/status`, `/earn`, `/positions` | a captured page, or its navigation payload |
+| `GET /`, `/buy/SOL`, `/buy/BTC`, `/how`, `/status`, `/earn`, `/positions`, `/docs` | a captured page, or its navigation payload |
 | `GET /buy/sol`, `/buy/btc` in any other case, and `/buy` | 308 to the page as it is spelled, or to `/` |
 | `GET /icon.svg`, `/favicon.ico` | the site's icon, an SVG |
 | `GET /api/market` | spot prices and thirty days of history for SOL and BTC, from CoinGecko |

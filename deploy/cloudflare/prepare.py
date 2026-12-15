@@ -10,7 +10,7 @@ import time
 
 base = Path(__file__).resolve().parent
 root = base.parents[1]
-routes = ["/", "/buy/SOL", "/buy/BTC", "/how", "/status", "/earn", "/positions"]
+routes = ["/", "/buy/SOL", "/buy/BTC", "/how", "/status", "/earn", "/positions", "/docs"]
 
 
 def settings(path):

@@ -8,6 +8,8 @@ Nothing is charged at purchase. The cap on offer is lower than the cap the servi
 
 [Open the site](https://buffer.ansht.in) · [Buy SOL](https://buffer.ansht.in/buy/SOL) · [Status](https://buffer.ansht.in/status) · [The journey on devnet](#the-journey-on-devnet-14-dec-2026) · [What is not verified](#what-is-not-verified)
 
+Docs: [docs/README.md](docs/README.md), the docs hub with the system, the end-to-end flow, the program, CoinGecko usage and the deployment as diagrams.
+
 ## What a visitor can do today
 
 What a visitor needs: a desktop browser with a Solana wallet extension (Phantom, Solflare or Backpack) set to devnet. The wallet needs no SOL. Test USDC comes from the site's faucet. The home page, How it works and the Connect dialog say so before the wallet is asked for anything.

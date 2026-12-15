@@ -11,7 +11,7 @@
 //
 // Exit code 1 on any failure.
 const base = (process.argv[2] ?? "http://127.0.0.1:3917").replace(/\/$/, "");
-const PAGES = ["/", "/buy/SOL", "/buy/BTC", "/positions", "/earn", "/how", "/status"];
+const PAGES = ["/", "/buy/SOL", "/buy/BTC", "/positions", "/earn", "/how", "/status", "/docs"];
 const NOTICE = "Solana devnet · test tokens with no value";
 const NEEDED = [['href="https://www.coingecko.com/en/api"', "Data by CoinGecko API"]];
 

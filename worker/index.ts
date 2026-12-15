@@ -4,7 +4,7 @@
  *
  * | Route | |
  * | --- | --- |
- * | `GET /`, `/buy/SOL`, `/buy/BTC`, `/how`, `/status`, `/earn`, `/positions` | a captured page, or its navigation payload |
+ * | `GET /`, `/buy/SOL`, `/buy/BTC`, `/how`, `/status`, `/earn`, `/positions`, `/docs` | a captured page, or its navigation payload |
  * | `GET /buy/sol`, `/buy/btc` in any case, and `/buy` | a redirect to the page as it is spelled, or to the list |
  * | `GET /icon.svg`, `/favicon.ico` | the site's icon |
  * | any other path | a 404 page with links back |
@@ -30,7 +30,7 @@ export interface WorkerEnv extends Env {
 }
 
 // Buffer's captured Next.js pages include separate payloads for client navigation.
-const pages = new Set(["/", "/buy/SOL", "/buy/BTC", "/how", "/status", "/earn", "/positions"]);
+const pages = new Set(["/", "/buy/SOL", "/buy/BTC", "/how", "/status", "/earn", "/positions", "/docs"]);
 // The browser reads Solana and the rollup itself; everything else is same-origin.
 const policy =
   "default-src 'self'; base-uri 'none'; form-action 'self'; connect-src 'self' https://rpc.magicblock.app https://devnet-as.magicblock.app; frame-src 'none'; frame-ancestors 'none'; img-src 'self' data: blob:; font-src 'self' data:; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; object-src 'none'";

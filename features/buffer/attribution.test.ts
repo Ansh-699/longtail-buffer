@@ -66,7 +66,7 @@ describe("attribution", () => {
 
   it("is on every page and on every card that shows market data", () => {
     const found = pages();
-    expect(found.length).toBe(6);
+    expect(found.length).toBe(7);
     const missing: string[] = [];
     for (const page of found) {
       const source = read(page);

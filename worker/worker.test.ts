@@ -478,7 +478,7 @@ describe("the Worker's routes", () => {
 
   it("serves the captured pages with a policy that reaches Solana and the rollup and nothing else", async () => {
     h = await harness();
-    for (const [path, file] of [["/", "/index.html"], ["/buy/SOL", "/buy/SOL.html"], ["/buy/BTC", "/buy/BTC.html"], ["/how", "/how.html"], ["/status", "/status.html"], ["/earn", "/earn.html"], ["/positions", "/positions.html"]]) {
+    for (const [path, file] of [["/", "/index.html"], ["/buy/SOL", "/buy/SOL.html"], ["/buy/BTC", "/buy/BTC.html"], ["/how", "/how.html"], ["/status", "/status.html"], ["/earn", "/earn.html"], ["/positions", "/positions.html"], ["/docs", "/docs.html"]]) {
       const page = await h.fetch(path);
       expect([page.status, await page.text()]).toEqual([200, file]);
       expect(page.headers.get("content-type")).toBe("text/html; charset=utf-8");

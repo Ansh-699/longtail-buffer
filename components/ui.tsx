@@ -17,6 +17,7 @@ const NAV = [
   ["/earn", "Earn"],
   ["/how", "How it works"],
   ["/status", "Status"],
+  ["/docs", "Docs"],
 ] as const;
 
 /** An address as its first and last four characters. */

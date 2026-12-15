@@ -13,7 +13,7 @@ import { readFileSync } from "node:fs";
 const args = process.argv.slice(2);
 const readOnly = args.includes("--read-only");
 const origin = (args.find((arg) => !arg.startsWith("--")) ?? "https://buffer.ansht.in").replace(/\/$/, "");
-const PAGES = ["/", "/buy/SOL", "/buy/BTC", "/how", "/status", "/earn", "/positions"];
+const PAGES = ["/", "/buy/SOL", "/buy/BTC", "/how", "/status", "/earn", "/positions", "/docs"];
 const NOTICE = "Solana devnet";
 const ADDRESS = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
 /** A reporter that has landed nothing for this long is not posting. */
