@@ -1,4 +1,25 @@
-# Buffer · Long Tail Consumer
+<p align="center">
+  <img src="docs/media/banner.jpg" alt="Buffer: lose less when SOL drops" width="860">
+</p>
+
+<h1 align="center">Buffer</h1>
+
+<p align="center">
+  <b>CoinGecko Long Tail · Consumer Apps track</b><br>
+  A 30 day position on SOL or bitcoin: a cushion for the first drop and a cap on the gain.<br>
+  Solana devnet and a MagicBlock rollup, priced by the CoinGecko API. Test tokens with no value.
+</p>
+
+<p align="center">
+  <a href="https://buffer.ansht.in"><b>Live app</b> ↗</a> ·
+  <a href="https://youtu.be/OvG2v-VmKko"><b>Demo video</b> ↗</a> ·
+  <a href="docs/README.md"><b>Docs</b></a> ·
+  <a href="https://buffer.ansht.in/docs">Docs on the site ↗</a> ·
+  <a href="#how-it-works-in-short">How it works</a> ·
+  <a href="#setup">Setup</a> ·
+  <a href="#how-coingecko-api-is-used">CoinGecko</a> ·
+  <a href="#how-solana-is-used">Solana</a>
+</p>
 
 Buffer sells a 30-day position on the price of SOL or bitcoin, settled in test USDC. At expiry the first 10% of a fall in SOL is absorbed. For bitcoin it is the first 5%. Beyond that the buyer loses what the asset loses, less those 10 or 5 points: the buffer is not a floor. Gains are paid up to a cap that is fixed at purchase. A pool of test USDC takes the other side of every position.
 
@@ -9,6 +30,38 @@ Nothing is charged at purchase. The cap on offer is lower than the cap the servi
 [Open the site](https://buffer.ansht.in) · [Buy SOL](https://buffer.ansht.in/buy/SOL) · [Status](https://buffer.ansht.in/status) · [The journey on devnet](#the-journey-on-devnet-14-dec-2026) · [What is not verified](#what-is-not-verified)
 
 Docs: [docs/README.md](docs/README.md), the docs hub with the system, the end-to-end flow, the program, CoinGecko usage and the deployment as diagrams.
+
+## How it works, in short
+
+1. **Price.** A service on a VM reads SOL and bitcoin from CoinGecko's `/simple/price` every 30 seconds and posts the price to a board in the MagicBlock rollup. Once an hour it reads 30 days of hourly prices from `/coins/{id}/market_chart`, and their volatility sets each cap.
+2. **Deposit.** The wallet signs one transaction that opens an account and deposits test USDC into the program's vault on Solana devnet. A relayer in the site's Worker pays the fee and the rent, so the wallet needs no SOL.
+3. **Buy.** Positions and the pool are delegated to the rollup, where a buy is struck at the posted price and pays no network fee. A price over 10 seconds old blocks buying.
+4. **Exit or expire.** Leaving early fills at the model's value less 0.5%. At expiry the first 10% of a fall in SOL is absorbed (5% for bitcoin), and gains are paid up to the cap fixed at purchase.
+5. **Withdraw.** Checkpoints bring the state back to Solana, and a withdrawal is paid there to the wallet's own token account.
+
+```mermaid
+flowchart TB
+  U["Wallet set to devnet"] -->|signs| B["Browser: the Buffer pages"]
+  B -->|"pages and /api routes"| WK["Cloudflare Worker"]
+  WK --- D1[("D1: daily limits")]
+  WK -->|"30-day chart"| CG["CoinGecko API"]
+  WK -->|"reads /status"| SVC["bufferd on a VM"]
+  SVC -->|"price and chart"| CG
+  WK -->|"co-signs open, deposit, close"| L
+  B -->|"Buy, exit, withdraw"| ER
+  SVC -->|"prices, caps, fills, checkpoints"| ER
+  subgraph L["Solana devnet"]
+    P["Program: Config, vault, Receipt"]
+  end
+  subgraph ER["MagicBlock rollup devnet-as"]
+    R["User, Ticket, Pool, SeriesTable, Checkpoint"]
+    BD["Board: prices, volatility, caps"]
+  end
+  P -->|"delegate"| R
+  R -->|"checkpoint, payout"| P
+```
+
+More diagrams, covering the user journey, the data path, the program and the deployment, are in [the docs hub](docs/README.md) and on the site at https://buffer.ansht.in/docs.
 
 ## What a visitor can do today
 
@@ -123,8 +176,8 @@ A judge needs nothing installed to use the site. To run the checks, clone the tw
 The `git -C rollup-kit checkout` line checks the kit out at the commit CI pins.
 
 ```sh
-git clone https://github.com/Ansh-699/longtail-rollup-kit.git rollup-kit
-git clone https://github.com/Ansh-699/longtail-buffer.git buffer
+git clone https://github.com/Ansh-699/rollup-kit.git rollup-kit
+git clone https://github.com/Ansh-699/buffer.git buffer
 git -C rollup-kit checkout "$(sed -n 's/^ *ref: //p' buffer/.github/workflows/ci.yml | head -1)"
 (cd rollup-kit && pnpm install --frozen-lockfile)
 cd buffer && pnpm install --frozen-lockfile
