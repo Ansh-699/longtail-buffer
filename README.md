@@ -12,7 +12,6 @@
 
 <p align="center">
   <a href="https://buffer.ansht.in"><b>Live app</b> ↗</a> ·
-  <a href="https://youtu.be/OvG2v-VmKko"><b>Demo video</b> ↗</a> ·
   <a href="docs/README.md"><b>Docs</b></a> ·
   <a href="https://buffer.ansht.in/docs">Docs on the site ↗</a> ·
   <a href="#how-it-works-in-short">How it works</a> ·
