@@ -32,7 +32,7 @@ node deploy/cloudflare/verify.mjs https://buffer.ansht.in   # pages, routes, ser
 node scripts/journey.mjs --fresh --send --out journey.json  # the whole visit with a new key holding 0 SOL
 ```
 
-`verify.mjs` passed its 87 checks on 14 Dec 2026 at 20:44 UTC, after a redeploy. Wait about three minutes after `wrangler deploy` before running it: until the new files have spread, a page or a script can answer 500 once. The journey's two runs of that day are in the README.
+`verify.mjs` passed its 87 checks on 14 Dec 2026 at 23:12 UTC, about three minutes after the Worker was deployed at 23:09 UTC (the operator's record). Wait about three minutes after `wrangler deploy` before running it: until the new files have spread, a page or a script can answer 500 once. The journey's two runs of that day are in the README.
 
 The journey spends one of the day's 30 new accounts and one of its 40 faucet grants, which visitors share, so run it at most once a day. Its exit codes:
 

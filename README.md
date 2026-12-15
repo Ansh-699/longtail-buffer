@@ -29,7 +29,7 @@ Limits a visitor can meet, all per UTC day: 30 new accounts, 40 faucet grants, 1
 | --- | --- |
 | ![Earn page with the pool's value and what a provider is exposed to](docs/screenshots/earn.png) | ![Status page with the price board, the listed series, the pool and the service](docs/screenshots/status.png) |
 
-Captured from the live site, https://buffer.ansht.in, on 14 Dec 2026 at 18:03 UTC with headless Chrome, 1280 px wide, no wallet connected, by `node scripts/screenshots.mjs`. The pages read the prices, caps, series and pool from Solana devnet and the rollup themselves.
+Captured from the live site, https://buffer.ansht.in, on 14 Dec 2026 at 23:19 UTC with headless Chrome, 1280 px wide, no wallet connected, by `node scripts/screenshots.mjs`. The pages read the prices, caps, series and pool from Solana devnet and the rollup themselves.
 
 ## What is running
 
@@ -43,12 +43,12 @@ The test USDC mint is `9NoBAm4WJ5zhJ4BYGXD9L3PuNmJh12Uqzwm2A5UZr129`. On 14 Dec 
 
 ### Deployed state, 14 Dec 2026
 
-Read from the live system on 14 Dec 2026, with public requests only:
+Read from the live system on 14 Dec 2026, with public requests only. The Worker was deployed at 23:09 UTC (the operator's record), and the four readings of 23:19 UTC were taken after that:
 
-* 22:30 UTC, `GET /api/service`: prices and caps are posted for six series. For the SOL series on sale the cap was 8.5% against a fair cap of 14.2%. For the bitcoin series on sale it was 15.2% against a fair cap of at least 20%: the service cuts that figure off at the series' limit, which is 20% for bitcoin. No on-chain price is reported for either asset.
-* 22:30 UTC, `GET /api/relay`: 26 of the day's 30 new accounts were left, and 194 of its 200 relayed transactions.
-* 22:31 UTC, the program's config on devnet: exit spread 0.5%, protocol fee 0.1% (paid by the pool), withdrawal fee 0, redeem delay 120 seconds.
-* 22:31 UTC, balances: the relayer `D6DGfBYd…FEogv` held 1,490,965,600 lamports. The faucet `95xiSd95…jW4P` held 399,240,525 lamports and 399,000 test USDC. Both had been refilled at 18:05 UTC ([`docs/cost.md`](docs/cost.md)).
+* 23:19 UTC, `GET /api/service`: prices and caps are posted for six series. For the SOL series on sale the cap was 8.5% against a fair cap of 14.2%. For the bitcoin series on sale it was 15.1% against a fair cap of at least 20%: the service cuts that figure off at the series' limit, which is 20% for bitcoin. No on-chain price is reported for either asset. Each Buy page showed the same two figures in one line under its pricing note, read in headless Chrome in the same minute.
+* 23:19 UTC, `GET /api/relay`: 26 of the day's 30 new accounts were left, and 194 of its 200 relayed transactions.
+* 23:19 UTC, the program's config on devnet: exit spread 0.5%, protocol fee 0.1% (paid by the pool), withdrawal fee 0, redeem delay 120 seconds.
+* 23:19 UTC, balances: the relayer `D6DGfBYd…FEogv` held 1,490,965,600 lamports. The faucet `95xiSd95…jW4P` held 399,240,525 lamports and 399,000 test USDC. Both had been refilled at 18:05 UTC ([`docs/cost.md`](docs/cost.md)).
 * 17:00 UTC: the second close of the day, at 15:33:18 UTC, returned 2,750,400 lamports to the relayer (2,760,400 of rent less a 10,000 fee).
 
 ## The journey on devnet, 14 Dec 2026
@@ -84,7 +84,7 @@ The exit paid 19.58 for a position bought three seconds earlier for 20. That is 
 
 A rollup link opens Solana Explorer pointed at the rollup's RPC, the way the site and the script link it. Explorer first asks "Connect to an unknown RPC server?" and names `devnet-as.magicblock.app`. That is MagicBlock's public devnet rollup endpoint. Press Connect and the transaction loads. The devnet links need no such step. [`docs/cost.md`](docs/cost.md) has what each transaction cost.
 
-The same day at 20:44 UTC, after a redeploy of the Worker, `node deploy/cloudflare/verify.mjs https://buffer.ansht.in` passed its 87 read-only checks of the pages, the routes, the service and the relayer. In the first minutes after a deployment a page or a script can answer 500 once; the same run two minutes earlier failed one check that way.
+On 14 Dec 2026 at 23:12 UTC, about three minutes after the Worker was deployed at 23:09 UTC, `node deploy/cloudflare/verify.mjs https://buffer.ansht.in` passed its 87 read-only checks of the pages, the routes, the service and the relayer. In the first minutes after a deployment a page or a script can answer 500 once; a run on 14 Dec at 20:42 UTC failed one check that way.
 
 ### Earlier on devnet, 13 Dec 2026
 
