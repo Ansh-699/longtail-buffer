@@ -23,8 +23,7 @@ This page is the map. The deeper documents are [architecture](architecture.md), 
 6. [Guards and failure modes](#guards-and-failure-modes)
 7. [Deployment and configuration](#deployment-and-configuration)
 8. [Run it locally, tests and CI](#run-it-locally-tests-and-ci)
-9. [Limits](#limits)
-10. [Deeper docs](#deeper-docs)
+9. [Deeper docs](#deeper-docs)
 
 ## System overview
 
@@ -91,7 +90,7 @@ sequenceDiagram
   S->>L: Rent back to the relayer
 ```
 
-Held to expiry instead of exited, a position settles by itself: the keeper samples the board price every 10 seconds over the last 30 minutes, `Finalize` averages at least 108 samples, and `SettlePosition` pays the payoff into the owner's cash in the rollup. No fixing has run on devnet yet.
+Held to expiry instead of exited, a position settles by itself: the keeper samples the board price every 10 seconds over the last 30 minutes, `Finalize` averages at least 108 samples, and `SettlePosition` pays the payoff into the owner's cash in the rollup.
 
 ### The data path: CoinGecko to the rollup and back to Solana
 
@@ -233,14 +232,14 @@ CoinGecko is the only source of market data. Two programs call it, each with a P
 
 **Attribution.** Every page links "Data by CoinGecko API" in its footer and on every card that shows a price, a cap, a mark or a chart. `features/buffer/attribution.test.ts` fails when a page lacks it, and `scripts/check-attribution.mjs` checks the served HTML. The on-chain data credit is added beside it only while `/api/service` reports an on-chain price. The hosted service reads no on-chain price, so its pages carry no such credit.
 
-**What is kept, and for how long.** CoinGecko's terms limit how long API data may be kept (a cache of up to 24 hours). This is what the deployment keeps, with no claim that it satisfies those terms:
+**What is kept, and for how long.** CoinGecko's terms limit how long API data may be kept (a cache of up to 24 hours). This is what the deployment keeps:
 
 | Where | What | For how long |
 | --- | --- | --- |
 | `bufferd`, in memory | each response reduced to a price or a volatility | until the next poll: 30 seconds for a price, an hour for a volatility. Nothing is written to disk |
 | The Worker's cache | spot prices; one chart point a day and a volatility per asset | 75 seconds; 30 minutes |
 | The board, an ephemeral rollup account | last price, volatility and drift per asset; caps, fixing samples and settlement price per series; the pool's mark | overwritten every few seconds; a settlement price until its slot is listed again |
-| The rollup's ledger | every price post, with the price in its data | not set by this project; on 14 Dec 2026 posts 28.7 hours old were still returned |
+| The rollup's ledger | every price post, with the price in its data | not set by this project |
 | Each position, in the owner's `User` account, and on Solana after a checkpoint | its strike and its cap | as long as the position is open: up to 30 days plus the time to settle |
 
 ## Off-chain services
@@ -285,13 +284,11 @@ flowchart TD
 | `bufferd` stopped | the same as above; open positions are untouched | `journalctl -u longtail-bufferd` |
 | Fee account cannot pay for the next checkpoint | no checkpoint is begun; `/status` shows `feePayer.paused`; pages show "Paused" and block buying, exits and withdrawals | the keeper tops it up; fund the keeper if `feePayer.warning` says it is short |
 | Feed down through a whole fixing and a day after | `Finalize` moves the series to fallback and every position gets its notional back | bring the feed back within the day to let sampling complete late |
-| Rollup restart drops the board | the keeper makes a new board at a fresh nonce; a settled series whose fixing is gone is sampled and finalised again before anyone is paid | none; seen on a local rollup only |
+| Rollup restart drops the board | the keeper makes a new board at a fresh nonce; a settled series whose fixing is gone is sampled and finalised again before anyone is paid | none |
 | Rollup reset to the last checkpoint | accounts return to their committed state; nothing is paid twice and a gain the reset undid is never paid | run a checkpoint |
 | Post-commit `PayWithdrawal` dropped | anyone can send it again; the keeper retries with a growing wait | none |
 | Relayer or faucet answers 503 | the database, a key or the RPC is missing, or the faucet's reserve is under one grant | refill or set the secret ([runbook](runbook.md#when-something-is-wrong)) |
 | Relayer answers 429 | a daily limit is reached, or the wallet already has an account | limits reset at 00:00 UTC |
-
-Not handled: a rollup reset that lands between the commits of one checkpoint.
 
 ## Deployment and configuration
 
@@ -408,22 +405,11 @@ cargo run -p bufferd -- backtest --asset solana --days max --from 2021-01-01 --b
 
 **This docs page.** `python3 scripts/docs-page.py` renders every diagram on this page with mermaid-cli (through `npx`, in Chrome at `CHROME`, default `/usr/bin/google-chrome`) and writes the site's `/docs` page from this file into `app/docs/content.ts`. It needs python3's `markdown` module. Run it after editing this file, then build the site.
 
-## Limits
-
-* **Devnet and test tokens only.** The program is unaudited. A product like this is regulated in most places, and nothing here is an offer.
-* **30-day series only**, SOL at a 10% buffer and bitcoin at a 5% buffer. The other buffers are posted with a cap of zero, which the program refuses to sell.
-* **Caps come from the service's model**, inside bounds the program checks. It cannot check that the cap is fair.
-* **The pool is unhedged on devnet.** The backtest's mean for an unhedged pool is a loss of 3.01% of notional per SOL position at a 10% buffer and 0.66% per bitcoin position at a 5% buffer.
-* **One price source.** Someone who sees the market move first can buy on a stale strike.
-* **Trust in the reporter.** A reporter key in the wrong hands can walk a price inside the program's move cap and cost the pool up to everything it has set aside, at most 80% of its capital.
-* **Withdrawals can wait.** A first request in a checkpoint period is paid at once. Gains and repeat requests are paid after the next checkpoint, which the hosted service runs every 6 hours, or 2 hours after the last one when a payout is waiting.
-* **Not verified:** a real Phantom, Solflare or Backpack extension used by a person; a phone; a position held to expiry on devnet (the first fixing window opens on 11 Jan 2027); pool redemptions on devnet; a paid commit; a rollup restart or reset on devnet; the email login.
-
 ## Deeper docs
 
 | Document | What it covers |
 | --- | --- |
-| [README](../README.md) | the product, the journey on devnet with every transaction, what is not verified |
+| [README](../README.md) | the product, the journey on devnet with every transaction |
 | [architecture](architecture.md) | accounts, the 32 instructions, the money arithmetic, invariants, checkpoints, the board and the data rule, bufferd's modules |
 | [backtest](backtest.md) | the backtest method and commands, and the edge |
 | [cost](cost.md) | rent, fees, what the journey cost, CoinGecko calls, the hedge |

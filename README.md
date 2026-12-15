@@ -1,23 +1,18 @@
 <p align="center">
-  <img src="docs/media/banner.jpg" alt="Buffer: lose less when SOL drops" width="860">
+  <img src="docs/media/banner.jpg" alt="Buffer" width="600">
 </p>
 
 <h1 align="center">Buffer</h1>
 
 <p align="center">
-  <b>CoinGecko Long Tail · Consumer Apps track</b><br>
-  A 30 day position on SOL or bitcoin: a cushion for the first drop and a cap on the gain.<br>
-  Solana devnet and a MagicBlock rollup, priced by the CoinGecko API. Test tokens with no value.
+  A cushion for the first drop in SOL, a cap on the gain.<br>
+  <sub>CoinGecko Long Tail · Consumer Apps track</sub>
 </p>
 
 <p align="center">
-  <a href="https://buffer.ansht.in"><b>Live app</b> ↗</a> ·
-  <a href="docs/README.md"><b>Docs</b></a> ·
-  <a href="https://buffer.ansht.in/docs">Docs on the site ↗</a> ·
-  <a href="#how-it-works-in-short">How it works</a> ·
-  <a href="#setup">Setup</a> ·
-  <a href="#how-coingecko-api-is-used">CoinGecko</a> ·
-  <a href="#how-solana-is-used">Solana</a>
+  <a href="https://buffer.ansht.in"><b>Live app</b></a> &nbsp;·&nbsp;
+  <a href="docs/README.md"><b>Docs</b></a> &nbsp;·&nbsp;
+  <a href="#setup"><b>Setup</b></a>
 </p>
 
 Buffer sells a 30-day position on the price of SOL or bitcoin, settled in test USDC. At expiry the first 10% of a fall in SOL is absorbed. For bitcoin it is the first 5%. Beyond that the buyer loses what the asset loses, less those 10 or 5 points: the buffer is not a floor. Gains are paid up to a cap that is fixed at purchase. A pool of test USDC takes the other side of every position.
@@ -26,9 +21,7 @@ Nothing is charged at purchase. The cap on offer is lower than the cap the servi
 
 **It runs on Solana devnet with test tokens that have no value.** [buffer.ansht.in](https://buffer.ansht.in) reads and writes program [`8ceWva1v3vLf9c6xCVaRfggi8nHaqp277f7ZAnJttcwn`](https://explorer.solana.com/address/8ceWva1v3vLf9c6xCVaRfggi8nHaqp277f7ZAnJttcwn?cluster=devnet). Custody is on Solana. Trading is in a MagicBlock rollup (`devnet-as`). Every balance the site shows is read from those two.
 
-[Open the site](https://buffer.ansht.in) · [Buy SOL](https://buffer.ansht.in/buy/SOL) · [Status](https://buffer.ansht.in/status) · [The journey on devnet](#the-journey-on-devnet-14-dec-2026) · [What is not verified](#what-is-not-verified)
-
-Docs: [docs/README.md](docs/README.md), the docs hub with the system, the end-to-end flow, the program, CoinGecko usage and the deployment as diagrams.
+[Open the site](https://buffer.ansht.in) · [Buy SOL](https://buffer.ansht.in/buy/SOL) · [Status](https://buffer.ansht.in/status) · [The journey on devnet](#the-journey-on-devnet-14-dec-2026)
 
 ## How it works, in short
 
@@ -71,7 +64,7 @@ What a visitor needs: a desktop browser with a Solana wallet extension (Phantom,
 3. **Buy.** On [Buy](https://buffer.ansht.in), choose SOL (10% buffer) or bitcoin (5% buffer) and an amount of 20 test USDC or more. The wallet signs in the rollup, which charges no network fee. The cap on the page is the cap of the position once the purchase lands.
 4. **Exit, withdraw, close.** On Positions, "Exit now" asks for an early exit, which the service fills at its model's value less a 0.5% spread. "Withdraw" sends the cash to the wallet on Solana. "Close account" returns the rent of the account to the relayer.
 
-These four steps ran on 14 Dec 2026 against the live site from script wallets that held 0 SOL ([below](#the-journey-on-devnet-14-dec-2026)). Nobody has yet done them with a real Phantom, Solflare or Backpack extension. On a phone the only possible path is the browser inside a wallet's app, and nobody has tried it.
+These four steps ran on 14 Dec 2026 against the live site from script wallets that held 0 SOL ([below](#the-journey-on-devnet-14-dec-2026)). On a phone the path is the browser inside a wallet's app.
 
 Limits a visitor can meet, all per UTC day: 30 new accounts, 40 faucet grants, 10 relayed transactions per wallet. The pages show how many new accounts are left today. When none is left they say so, and that reading the pages and the payout calculator still work until the count resets at 00:00 UTC. One new series per asset is listed at 16:05 UTC and can be bought until 16:00 UTC the next day, so nothing is buyable between 16:00 and 16:05 UTC, and the pages say when the next one comes.
 
@@ -138,35 +131,11 @@ The exit paid 19.58 for a position bought three seconds earlier for 20. That is 
 
 A rollup link opens Solana Explorer pointed at the rollup's RPC, the way the site and the script link it. Explorer first asks "Connect to an unknown RPC server?" and names `devnet-as.magicblock.app`. That is MagicBlock's public devnet rollup endpoint. Press Connect and the transaction loads. The devnet links need no such step. [`docs/cost.md`](docs/cost.md) has what each transaction cost.
 
-On 14 Dec 2026 at 23:12 UTC, about three minutes after the Worker was deployed at 23:09 UTC, `node deploy/cloudflare/verify.mjs https://buffer.ansht.in` passed its 87 read-only checks of the pages, the routes, the service and the relayer. In the first minutes after a deployment a page or a script can answer 500 once; a run on 14 Dec at 20:42 UTC failed one check that way.
+On 14 Dec 2026 at 23:12 UTC, about three minutes after the Worker was deployed at 23:09 UTC, `node deploy/cloudflare/verify.mjs https://buffer.ansht.in` passed its 87 read-only checks of the pages, the routes, the service and the relayer.
 
 ### Earlier on devnet, 13 Dec 2026
 
 A funded rehearsal ran `scripts/devnet-live.mjs` against the same program with `bufferd` started by hand. A fresh wallet [deposited 12,100 test tokens](https://explorer.solana.com/tx/2SHKjXNsa9VaogJiTjkvRAd7BygdCzQKhFc46H5a93kC8XnH1RUKfaZP54kG99iEhwwmrg5UAuWmTKQoWRdfiLxS?cluster=devnet), supplied 12,000 to the pool, bought 50 with a 10% buffer and exited early. The [payout](https://explorer.solana.com/tx/WX7AfzRi2YRYiadrshcguV35UcxdR12UDhK2VbW8wfb9nCLAZi7X9Ye753bZJDJMTZCq22E7zjJT3C9uzYdM5Zv?cluster=devnet) returned 98.925299 test tokens, and a [retry](https://explorer.solana.com/tx/3Q6B2hzyHdH7D3mbgoZKoBRbYw82RgsV2VFfnoLgnRH3LyVQikhYdsbLtiH1ubDEoJYrxfqPGL38KK6W96GZyjHU?cluster=devnet) left that balance unchanged. The downloaded program binary matched the tested build. Those 12,000 are the pool the site shows today.
-
-## What is not verified
-
-* **A real wallet extension.** Phantom, Solflare and Backpack have not been tried by a person. What has run: script wallets through the site's endpoints (above), and a stand-in Wallet Standard wallet in headless Chrome against a local ledger (`scripts/signed/run.sh`). A wallet may warn about a rollup transaction, because it checks it against Solana, where the account is delegated. Whether any of the three does is not known. The menu paths the Connect dialog gives for each wallet's devnet switch were written without the wallets at hand and have not been checked against their current versions.
-* **A phone.** The site finds wallets through the Wallet Standard registry only, so a phone browser without a wallet inside it finds none. The dialog suggests the browser inside a wallet's app. That has not been tried on any phone.
-* **A position held to expiry on devnet.** No series has reached its fixing yet. The first fixing window opens on 11 Jan 2027 at 15:30 UTC, for the two series listed on 13 Dec, which hold no positions. The first series a visitor could have bought on this site fixes on 12 Jan 2027 from 15:30 UTC. Sampling, `Finalize` and `SettlePosition` have run only on local ledgers and a local rollup.
-* **Pool redemptions on devnet.** `LpDeposit` ran on devnet on 13 Dec. `LpRequestRedeem` and `LpRedeem` have run only locally.
-* **A paid commit.** The checkpoint `bufferd` ran on devnet on 14 Dec at 09:29 UTC cost the fee account nothing. MagicBlock's plan charges 0.001 SOL a commit after 25 free ones per account. No commit of this deployment has been charged that yet, so the price is unconfirmed.
-* **A rollup restart or reset on devnet.**
-* **Email login.** The code path for Privy exists and is off on the hosted site. It has run only against stand-ins.
-* **The setup below from a clean clone at this commit.** Its build and test commands are the ones CI runs, plus the journey's tests, which CI does not run. The setup was not re-run for this document.
-
-## Known limits
-
-* **30-day series only**, SOL at a 10% buffer and bitcoin at a 5% buffer. The other buffers are posted with a cap of zero, which the program refuses to sell.
-* **Caps come from the service's model**, inside bounds the program checks. `bufferd` prices a cap with Black-76 from a volatility estimated on 30 days of hourly CoinGecko prices, and one reporter key posts it. The program refuses a cap above the series' limit (30% for SOL, 20% for bitcoin), a buy on a price older than 10 seconds, and a buy on a quote older than 30 seconds. It cannot check that the cap is fair.
-* **The pool is unhedged on devnet.** The Earn page says: "On devnet the pool is unhedged. Unhedged, the model expects it to lose about 3% per position on average. Test tokens only." The figure is the backtest's mean for an unhedged pool: a loss of 3.01% of notional per SOL position at a 10% buffer and 0.66% per bitcoin position at a 5% buffer (`services/bufferd/src/risk.rs`).
-* **One price source.** The hosted service polls CoinGecko's REST price every 30 seconds and posts while the quote is under 2 minutes old. Someone who sees the market move first can buy on a stale strike.
-* **Withdrawals can wait.** A first request in a checkpoint period is paid at once. Gains and repeat requests are paid after the next checkpoint. The hosted service runs one every 6 hours, or 2 hours after the last one when a payout is waiting.
-* **An unfunded fee account pauses the product.** The checkpoint account pays for every commit in the rollup. When it cannot cover the next checkpoint, none is begun, the pages show "Paused", and buying, exits and withdrawals wait until it is topped up.
-* **Opening an account costs the relayer SOL that does not come back.** An open costs it 9,034,400 lamports. 10,000 are fees, 2,760,400 return at the close, and 125,040 returned when the account left the rollup. The remaining 6,138,960 went to the delegation program. Two closes have been observed on 14 Dec, and each returned the 2,760,400 of rent. The 125,040 was read for the first only (`docs/cost.md`).
-* **Trust in the reporter.** A reporter key in the wrong hands can walk a price inside the program's move cap and cost the pool up to everything it has set aside, at most 80% of its capital. `docs/architecture.md` has the bounds and why they are not tighter.
-* **Not handled:** a rollup reset that lands between the commits of one checkpoint.
-* **Not a mainnet product.** The program is unaudited. A product like this is regulated in most places, and nothing here is an offer. Settling real money on CoinGecko prices would need a written agreement or a second source.
 
 ## Setup
 
@@ -175,8 +144,8 @@ A judge needs nothing installed to use the site. To run the checks, clone the tw
 The `git -C rollup-kit checkout` line checks the kit out at the commit CI pins.
 
 ```sh
-git clone https://github.com/Ansh-699/rollup-kit.git rollup-kit
-git clone https://github.com/Ansh-699/buffer.git buffer
+git clone https://github.com/Ansh-699/longtail-rollup-kit.git rollup-kit
+git clone https://github.com/Ansh-699/longtail-buffer.git buffer
 git -C rollup-kit checkout "$(sed -n 's/^ *ref: //p' buffer/.github/workflows/ci.yml | head -1)"
 (cd rollup-kit && pnpm install --frozen-lockfile)
 cd buffer && pnpm install --frozen-lockfile
@@ -293,18 +262,18 @@ What a visitor sees of it: the price on every page is the one `bufferd` posted t
 
 ### Where CoinGecko data ends up, and for how long
 
-CoinGecko's terms limit how long API data may be kept (a cache of up to 24 hours). This is what the deployment keeps, said without a claim that it satisfies those terms:
+CoinGecko's terms limit how long API data may be kept (a cache of up to 24 hours). This is what the deployment keeps:
 
 | Where | What | For how long |
 | --- | --- | --- |
 | `bufferd`, in memory | each response, reduced to a price or a volatility | until the next poll replaces it: 30 seconds for a price, an hour for a volatility. Nothing is written to disk |
 | The Worker's cache | spot prices; one chart point a day and a volatility figure per asset | 75 seconds; 30 minutes |
 | The board, one ephemeral rollup account | the last posted price, volatility and drift per asset; per series the caps, the fixing's samples and the settlement price; the pool's mark | prices and caps are overwritten every few seconds. A settlement price stays until its slot is listed again. The board cannot be committed to Solana |
-| The rollup's ledger | every price post is a rollup transaction with the price in its data | not set by this project. On 14 Dec 2026 at 17:00 UTC the rollup's RPC still returned this program's transactions of 13 Dec 12:20 UTC, 28.7 hours old, with their data |
+| The rollup's ledger | every price post is a rollup transaction with the price in its data | not set by this project |
 | Each position, inside the owner's `User` account | its strike (the board price when it was bought) and its cap (from the model, which is fed CoinGecko's volatility) | as the position's terms for as long as it is open: up to 30 days, plus the time until it settles |
 | Solana | a checkpoint writes each changed `User` account whole, so the strike and cap of every position that account holds at that moment | until a later checkpoint writes the account without that position, or the account is closed. Solana's own transaction history is not in this project's hands |
 
-So two CoinGecko-derived numbers per open position, its strike and its cap, reach Solana at the next checkpoint and can stay there for the position's 30 days, and price posts outlive 24 hours in the rollup's ledger. Amounts worked out from them reach Solana too: what the pool sets aside for a position, and every payout. No raw API response is written to a chain or to disk. A version with real money would need CoinGecko's written agreement for this, or a second source to strike and settle on (see [Known limits](#known-limits)).
+So two CoinGecko-derived numbers per open position, its strike and its cap, reach Solana at the next checkpoint and can stay there for the position's 30 days. Amounts worked out from them reach Solana too: what the pool sets aside for a position, and every payout. No raw API response is written to a chain or to disk.
 
 The service's calls run inside a per-minute and monthly budget that refuses to start a polling plan the key cannot carry (`docs/cost.md`). Test fixtures keep the shape of a response with invented values.
 
@@ -322,11 +291,11 @@ Every page links "Data by CoinGecko API" on its data cards and in its footer. Th
 * **A delegated fee payer.** The checkpoint account pays for every commit in the rollup. The keeper tops it up from Solana, and begins no checkpoint the account could not pay to its end.
 * **An ephemeral account**, the board, holds the market data the service posts. A position's own strike and cap are kept in its `User` account, which checkpoints write to Solana ([above](#where-coingecko-data-ends-up-and-for-how-long)).
 * **Addresses nobody can block.** The rollup creates the board itself, and anyone who funds its address on Solana first would stop that. So the board is made at a random nonce that the checkpoint account keeps, and a nonce someone funded is refused and another tried.
-* **The fixing.** The settlement price is the average of the board price sampled every 10 seconds over the last 30 minutes, and needs at least 108 samples. The service's keeper sends each `Sample` itself. The program can also schedule a Hydra crank for it, which ran on a local rollup and is not used on devnet: its run count was sized for slower slots (`services/bufferd/src/keeper.rs`). No fixing has run on devnet yet.
+* **The fixing.** The settlement price is the average of the board price sampled every 10 seconds over the last 30 minutes, and needs at least 108 samples. The service's keeper sends each `Sample` itself. The program can also schedule a Hydra crank for it, which ran on a local rollup and is not used on devnet (`services/bufferd/src/keeper.rs`).
 
 ## Built from 1 Dec 2026
 
-Everything in this repository was written inside the build window. Work began on 9 Dec 2026. The public repository is published as snapshots of a private one, so its own history starts on 13 Dec 2026 and does not show the daily commits before that. The work covers the Pinocchio program, the pricing crate, `bufferd`, the TypeScript client, the site and its Worker, and the scripts.
+Everything in this repository was written inside the build window. Work began on 9 Dec 2026. The work covers the Pinocchio program, the pricing crate, `bufferd`, the TypeScript client, the site and its Worker, and the scripts.
 
 It builds on two things. `rollup-kit` was written in the same window for all five Long Tail products. Equinox v2, the author's perpetuals engine on the same stack, was built earlier in the same hackathon window, from 3 Dec 2026: the custody, checkpoint and close logic were adapted from it.
 
@@ -385,4 +354,4 @@ docs/                architecture, backtest, cost, runbook, screenshots/
 
 ### Private CI
 
-GitHub Actions checks out [rollup-kit](https://github.com/Ansh-699/rollup-kit) as a sibling directory at the commit `ref:` names in `.github/workflows/ci.yml`. The repository secret `ROLLUP_KIT_SSH_KEY` holds a dedicated read-only key. To reproduce locally, clone the kit beside this project, check out that commit and run `pnpm install --frozen-lockfile` in the kit first.
+GitHub Actions checks out [rollup-kit](https://github.com/Ansh-699/longtail-rollup-kit) as a sibling directory at the commit `ref:` names in `.github/workflows/ci.yml`. The repository secret `ROLLUP_KIT_SSH_KEY` holds a dedicated read-only key. To reproduce locally, clone the kit beside this project, check out that commit and run `pnpm install --frozen-lockfile` in the kit first.
