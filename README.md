@@ -118,10 +118,11 @@ A funded rehearsal ran `scripts/devnet-live.mjs` against the same program with `
 
 A judge needs nothing installed to use the site. To run the checks, clone the two repositories side by side. `rollup-kit` is the shared library and must sit next to this repository.
 
+The `git -C rollup-kit checkout` line checks the kit out at the commit CI pins.
+
 ```sh
 git clone https://github.com/Ansh-699/longtail-rollup-kit.git rollup-kit
 git clone https://github.com/Ansh-699/longtail-buffer.git buffer
-# the kit at the commit CI pins
 git -C rollup-kit checkout "$(sed -n 's/^ *ref: //p' buffer/.github/workflows/ci.yml | head -1)"
 (cd rollup-kit && pnpm install --frozen-lockfile)
 cd buffer && pnpm install --frozen-lockfile
@@ -131,39 +132,46 @@ Needs Node 24.10 or later and pnpm 10. The Rust steps need Rust and the Solana C
 
 **Look at the live deployment.** Read-only unless you pass `--send`.
 
+* `verify.mjs` checks the pages, the routes, the service and the relayer. Three of its requests are POSTs to routes that refuse them with 405. Nothing is signed or spent.
+* `journey.mjs` with no flags prints the journey's plan. It needs no network and no key.
+* `journey.mjs --fresh --send` repeats run 1 above, with a new key made in memory.
+
 ```sh
-node deploy/cloudflare/verify.mjs https://buffer.ansht.in   # pages, routes, service, relayer. Three of its requests are POSTs to routes that refuse them with 405; nothing is signed or spent
-node scripts/journey.mjs                                    # prints the journey's plan: no network, no key
-node scripts/journey.mjs --fresh --send                     # run 1 above, with a new key made in memory
+node deploy/cloudflare/verify.mjs https://buffer.ansht.in
+node scripts/journey.mjs
+node scripts/journey.mjs --fresh --send
 ```
 
 The last command spends one of the day's 30 new accounts and one of its 40 faucet grants, which visitors share. It exits 3 and spends nothing when the day's allowance is used up.
 
 **Build and test, as CI does** (`.github/workflows/ci.yml`). CI does not run the journey's tests.
 
+* The `npm i -g` line installs MagicBlock's delegation program, for the delegation tests. Then `cargo build-sbf` builds the program and `cargo test -p buffer` runs every instruction in LiteSVM against the built `.so`.
+* `pnpm test` runs the client, app model, relayer and faucet tests. `node --test scripts/journey.test.mjs` runs 12 tests of the journey's own rules, with no network. CI does not run it.
+* `next build` builds the site with the public devnet values. The `for` loop waits up to 30 s for it to answer. `check-attribution.mjs` sends POSTs: run it against your own build only.
+* `pnpm test:quotes` runs Chrome against fixture RPC for quotes, stale data and the service banners. `scripts/signed/run.sh` has Chrome sign deposits, pool moves, exits and withdrawals on a local Agave validator.
+
 ```sh
 bash scripts/secret-scan.sh
 cargo fmt --all --check
 cargo test -p pricing -p bufferd
 
-# the program, then every instruction in LiteSVM against the built .so
-npm i -g @magicblock-labs/ephemeral-validator@2.0.3    # MagicBlock's delegation program, for the delegation tests
+npm i -g @magicblock-labs/ephemeral-validator@2.0.3
 cargo build-sbf --manifest-path programs/buffer/Cargo.toml --features bpf-entrypoint --sbf-out-dir target/deploy
 REQUIRE_REAL_DLP=1 cargo test -p buffer --features runtime-tests
 
 pnpm typecheck
-pnpm test                                              # client, app model, relayer and faucet tests
-node --test scripts/journey.test.mjs                   # not run by CI: the journey's own rules, 12 tests, no network
+pnpm test
+node --test scripts/journey.test.mjs
 
-# the site, built with the public devnet values
 set -a; . deploy/cloudflare/devnet.env; set +a
 pnpm exec next build --webpack && bash scripts/check-bundle.sh
 pnpm start -p 3917 &
-for i in $(seq 30); do curl -fs http://127.0.0.1:3917/ >/dev/null && break; sleep 1; done   # wait up to 30 s for it to answer
-node scripts/check-attribution.mjs http://127.0.0.1:3917   # sends POSTs: run it against your own build only
+for i in $(seq 30); do curl -fs http://127.0.0.1:3917/ >/dev/null && break; sleep 1; done
+node scripts/check-attribution.mjs http://127.0.0.1:3917
 
-pnpm test:quotes               # Chrome against fixture RPC: quotes, stale data, the service banners
-bash scripts/signed/run.sh     # Chrome signs deposits, pool moves, exits and withdrawals on a local Agave validator
+pnpm test:quotes
+bash scripts/signed/run.sh
 ```
 
 A site built this way reads the devnet deployment. Its relayer and faucet answer 503 until you give them keys of your own, and `/api/service` needs `BUFFERD_STATUS_URL` (below).
